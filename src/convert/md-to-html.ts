@@ -8,6 +8,34 @@ export interface ReverseConversionContext {
   assetToUrl: Map<string, string>;
 }
 
+/** Query parameter marking links to notes that do not exist in BookStack (yet). */
+export const UNRESOLVED_WIKILINK_PARAM = 'bbwl';
+
+/**
+ * Split the inside of a wikilink/embed into target and display/options.
+ * Handles the escaped pipe used inside Markdown tables (`[[A\|b]]`).
+ */
+export function splitWikilinkInner(inner: string): { target: string; rest: string | null } {
+  const idx = inner.search(/\\?\|/);
+  if (idx === -1) return { target: inner.trim(), rest: null };
+  const pipeLen = inner[idx] === '\\' ? 2 : 1;
+  return {
+    target: inner.slice(0, idx).trim(),
+    rest: inner.slice(idx + pipeLen),
+  };
+}
+
+/** Case-insensitive lookup of a note title, matching Obsidian's link resolution. */
+export function lookupTitle(map: Map<string, string>, title: string): string | undefined {
+  const direct = map.get(title);
+  if (direct) return direct;
+  const lower = title.toLowerCase();
+  for (const [key, value] of map) {
+    if (key.toLowerCase() === lower) return value;
+  }
+  return undefined;
+}
+
 /**
  * Convert Obsidian Markdown to BookStack-compatible HTML.
  * Pre-processes callouts, wikilinks, and local images, then uses
@@ -65,19 +93,30 @@ function convertWikilinks(
   md: string,
   context: ReverseConversionContext,
 ): string {
-  // [[Title|Display]] or [[Title]]
-  return md.replace(
-    /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,
-    (_match, title: string, display: string | undefined) => {
-      const linkText = display || title;
-      const path = context.titleToPath.get(title);
-      if (path) {
-        return `<a href="${context.baseUrl}${path}">${linkText}</a>`;
-      }
-      // No mapping → keep as plain text
-      return linkText;
-    },
-  );
+  // [[Target]], [[Target|Display]], [[Target#Heading]], [[A\|b]] (inside tables)
+  return md.replace(/\[\[([^\]]+)\]\]/g, (_match, inner: string) => {
+    const { target, rest } = splitWikilinkInner(inner);
+    const hashIndex = target.indexOf('#');
+    const notePart = hashIndex === -1 ? target : target.slice(0, hashIndex);
+    const heading = hashIndex === -1 ? null : target.slice(hashIndex + 1);
+
+    // [[folder/Note.md]] → "Note"
+    const title = (notePart.split('/').pop() ?? notePart).replace(/\.md$/i, '').trim();
+    const linkText = rest !== null && rest.trim() !== '' ? rest : target;
+
+    const path = title ? lookupTitle(context.titleToPath, title) : undefined;
+    if (path) {
+      const anchor = heading ? `#${encodeURIComponent(heading)}` : '';
+      return `<a href="${context.baseUrl}${path}${anchor}">${linkText}</a>`;
+    }
+
+    // No BookStack page (yet): link to a BookStack search for the target and
+    // mark it, so pull can turn it back into the same wikilink.
+    const href =
+      `${context.baseUrl}/search?term=${encodeURIComponent(target)}` +
+      `&${UNRESOLVED_WIKILINK_PARAM}=1`;
+    return `<a href="${href}">${linkText}</a>`;
+  });
 }
 
 /** Local image paths → BookStack image URLs */

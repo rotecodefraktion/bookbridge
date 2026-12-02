@@ -270,7 +270,7 @@ export async function pushSync(
   }
 
   // Build conversion context
-  const conversionContext = buildConversionContext(mapping, settings);
+  const conversionContext = buildConversionContext(app, mapping, settings);
 
   // Pre-fetch all books once for resolving new file book/chapter IDs (if not already fetched)
   const hasNewFiles = candidates.some((c) => c.isNewFile);
@@ -613,21 +613,39 @@ function readLocalTags(app: App, file: TFile): string[] {
 }
 
 function buildConversionContext(
+  app: App,
   mapping: MappingData,
   settings: BookBridgeSettings,
 ): ReverseConversionContext {
   const titleToPath = new Map<string, string>();
   const assetToUrl = new Map<string, string>();
+  const aliasToPath = new Map<string, string>();
 
   for (const entry of mapping.entries) {
     if (entry.bookstackType === 'page') {
       const parts = entry.vaultPath.split('/');
       const filename = parts[parts.length - 1];
       const title = filename.replace(/\.md$/, '');
-      // We'd need the slug from BookStack to build the URL properly.
-      // For now, use the ID-based path
-      titleToPath.set(title, `/link/${entry.bookstackId}`);
+      // ID-based path: pull turns /link/<id> back into [[Title]]
+      const path = `/link/${entry.bookstackId}`;
+      titleToPath.set(title, path);
+
+      // Frontmatter aliases resolve too, like in Obsidian ([[S3]] → "Bucket S3")
+      const file = app.vault.getAbstractFileByPath(entry.vaultPath);
+      if (file instanceof TFile) {
+        const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+        const aliases = fm?.aliases ?? fm?.alias;
+        const list: unknown[] = Array.isArray(aliases) ? aliases : aliases ? [aliases] : [];
+        for (const alias of list) {
+          if (typeof alias === 'string' && alias.trim()) aliasToPath.set(alias.trim(), path);
+        }
+      }
     }
+  }
+
+  // Note titles win over aliases
+  for (const [alias, path] of aliasToPath) {
+    if (!titleToPath.has(alias)) titleToPath.set(alias, path);
   }
 
   return {

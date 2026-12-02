@@ -1,7 +1,7 @@
 import { App, Notice, TFile, TFolder, normalizePath } from 'obsidian';
 import { BookStackClient } from '../api/client';
 import { BookStackBook } from '../api/types';
-import { htmlToMarkdown, ConversionContext } from '../convert/html-to-md';
+import { htmlToMarkdown, ConversionContext, pageIdKey } from '../convert/html-to-md';
 import { downloadImages, downloadAttachments, rewriteAssetUrls } from '../convert/assets';
 import {
   MappingData,
@@ -325,20 +325,22 @@ function buildSlugToTitle(
 ): Map<string, string> {
   const map = new Map<string, string>();
 
-  // From current page list
-  for (const page of pages) {
-    map.set(page.slug, page.name);
-  }
-
   // Also include entries from mapping that may not be in current pull scope
+  // (ID keys resolve the `/link/<id>` URLs written by push)
   for (const entry of mapping.entries) {
     if (entry.bookstackType === 'page') {
       const parts = entry.vaultPath.split('/');
       const filename = parts[parts.length - 1];
       const title = filename.replace(/\.md$/, '');
-      // We store the ID as key for mapping-based lookups
-      map.set(String(entry.bookstackId), title);
+      map.set(pageIdKey(entry.bookstackId), title);
     }
+  }
+
+  // From current page list (wins over stale mapping entries)
+  for (const page of pages) {
+    const title = sanitizeFileName(page.name);
+    map.set(page.slug, title);
+    map.set(pageIdKey(page.id), title);
   }
 
   return map;
