@@ -30,6 +30,7 @@ export function createTurndownService(context: ConversionContext): TurndownServi
   addCalloutRule(turndown);
   addCodeBlockRule(turndown);
   addDetailsSummaryRule(turndown);
+  addCompactListItemRule(turndown);
   addLinkedImageRule(turndown);
   addObsidianEmbedRule(turndown);
   addInternalLinkRule(turndown, context);
@@ -203,6 +204,32 @@ function addLinkedImageRule(turndown: TurndownService): void {
       const src = img.getAttribute('src') || '';
       const alt = img.getAttribute('alt') || '';
       return `![${alt}](${src})`;
+    },
+  });
+}
+
+/**
+ * List items as Obsidian writes them (`- item`, `1. item`) instead of
+ * Turndown's default `-   item`, so a pull does not reformat every list.
+ */
+function addCompactListItemRule(turndown: TurndownService): void {
+  turndown.addRule('compact-list-item', {
+    filter: 'li',
+    replacement: (content: string, node: Node, options: TurndownService.Options) => {
+      const el = node as HTMLElement;
+      const parent = el.parentNode as HTMLElement | null;
+      let prefix = `${options.bulletListMarker ?? '-'} `;
+      if (parent && parent.nodeName === 'OL') {
+        const start = parent.getAttribute('start');
+        const index = Array.prototype.indexOf.call(parent.children, el);
+        prefix = `${start ? Number(start) + index : index + 1}. `;
+      }
+      const indent = ' '.repeat(prefix.length);
+      const body = content
+        .replace(/^\n+/, '')
+        .replace(/\n+$/, '\n')
+        .replace(/\n/gm, `\n${indent}`);
+      return prefix + body + (el.nextSibling && !/\n$/.test(body) ? '\n' : '');
     },
   });
 }
