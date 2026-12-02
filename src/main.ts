@@ -45,6 +45,12 @@ export default class BookBridgePlugin extends Plugin {
   private statusBarEl: HTMLElement | null = null;
   private autoSyncInterval: number | null = null;
   private isSyncing = false;
+  /** Insecure-connection dialog currently open, shared so only one is ever shown. */
+  private httpWarningPending: Promise<boolean> | null = null;
+  /** HTTP base URL the user accepted ("Connect anyway") during this session. */
+  private httpAcceptedUrl: string | null = null;
+  /** HTTP base URL the user rejected during this session (auto sync stops asking). */
+  private httpDeclinedUrl: string | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -131,7 +137,12 @@ export default class BookBridgePlugin extends Plugin {
     }
   }
 
-  async createClient(): Promise<BookStackClient | null> {
+  /**
+   * @param auto true when called by auto sync: after the user declined the
+   *   insecure-connection dialog, auto sync skips silently instead of asking
+   *   again on every interval.
+   */
+  async createClient(auto = false): Promise<BookStackClient | null> {
     const { baseUrl, tokenId, tokenSecret } = this.settings;
     if (!baseUrl || !tokenId || !tokenSecret) {
       new Notice(`BookBridge: ${t('notice.configureConnection')}`);
@@ -140,14 +151,40 @@ export default class BookBridgePlugin extends Plugin {
 
     // Security: warn about HTTP connections (except localhost)
     if (baseUrl.startsWith('http://') && !this.isLocalUrl(baseUrl)) {
-      const confirmed = await showHttpWarningModal(this.app);
-      if (!confirmed) {
-        new Notice(`BookBridge: ${t('notice.connectionCancelledHttp')}`);
-        return null;
-      }
+      const confirmed = await this.confirmInsecureUrl(baseUrl, auto);
+      if (!confirmed) return null;
     }
 
     return new BookStackClient(baseUrl, tokenId, tokenSecret);
+  }
+
+  /**
+   * Ask once before using an HTTP URL. The answer is remembered for the
+   * session, and callers arriving while the dialog is open (e.g. auto sync
+   * ticks while Obsidian is idle) wait for that dialog instead of opening
+   * another one.
+   */
+  private async confirmInsecureUrl(baseUrl: string, auto: boolean): Promise<boolean> {
+    if (this.httpAcceptedUrl === baseUrl) return true;
+    if (auto && this.httpDeclinedUrl === baseUrl) return false;
+
+    // Join a dialog that is already open: no second dialog, no second notice
+    if (this.httpWarningPending) return this.httpWarningPending;
+
+    this.httpWarningPending = showHttpWarningModal(this.app);
+    try {
+      const confirmed = await this.httpWarningPending;
+      if (confirmed) {
+        this.httpAcceptedUrl = baseUrl;
+        this.httpDeclinedUrl = null;
+      } else {
+        this.httpDeclinedUrl = baseUrl;
+        new Notice(`BookBridge: ${t('notice.connectionCancelledHttp')}`);
+      }
+      return confirmed;
+    } finally {
+      this.httpWarningPending = null;
+    }
   }
 
   private isLocalUrl(url: string): boolean {
@@ -165,7 +202,7 @@ export default class BookBridgePlugin extends Plugin {
     if (this.settings.autoSync && this.settings.autoSyncInterval > 0) {
       const intervalMs = this.settings.autoSyncInterval * 60 * 1000;
       this.autoSyncInterval = window.setInterval(async () => {
-        await this.sync();
+        await this.sync(true);
       }, intervalMs);
       this.registerInterval(this.autoSyncInterval);
     }
@@ -192,13 +229,15 @@ export default class BookBridgePlugin extends Plugin {
     }
   }
 
-  async sync(): Promise<void> {
+  /** @param auto true when started by the auto sync timer */
+  async sync(auto = false): Promise<void> {
     if (this.isSyncing) {
-      new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
+      // Auto sync ticks while a sync is running are skipped silently
+      if (!auto) new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
       return;
     }
 
-    const client = await this.createClient();
+    const client = await this.createClient(auto);
     if (!client) return;
 
     this.isSyncing = true;
