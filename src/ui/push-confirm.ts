@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from 'obsidian';
+import { t } from '../i18n';
 
 export interface PushCandidate {
   vaultPath: string;
@@ -36,23 +37,23 @@ class PushConfirmModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
 
-    contentEl.createEl('h2', { text: 'Push to BookStack' });
+    contentEl.createEl('h2', { text: t('push.title') });
 
     const newCount = this.candidates.filter((c) => c.isNew).length;
     const updateCount = this.candidates.length - newCount;
 
     const summary = contentEl.createEl('p');
     if (updateCount > 0) {
-      summary.appendText(`${updateCount} page(s) will be updated. `);
+      summary.appendText(`${t('push.willUpdate', { count: updateCount })} `);
     }
     if (newCount > 0) {
-      summary.appendText(`${newCount} new page(s) will be created.`);
+      summary.appendText(t('push.willCreate', { count: newCount }));
     }
 
     const list = contentEl.createEl('ul', { cls: 'bookbridge-push-list' });
     for (const candidate of this.candidates) {
       const li = list.createEl('li');
-      const label = candidate.isNew ? '[NEW] ' : '[UPDATE] ';
+      const label = `${candidate.isNew ? t('push.badgeNew') : t('push.badgeUpdate')} `;
       li.createEl('span', { text: label, cls: 'bookbridge-push-badge' });
       li.appendText(candidate.pageName);
     }
@@ -60,7 +61,7 @@ class PushConfirmModal extends Modal {
     new Setting(contentEl)
       .addButton((btn) =>
         btn
-          .setButtonText('Push')
+          .setButtonText(t('push.button'))
           .setCta()
           .onClick(() => {
             this.resolved = true;
@@ -69,7 +70,7 @@ class PushConfirmModal extends Modal {
           }),
       )
       .addButton((btn) =>
-        btn.setButtonText('Cancel').onClick(() => {
+        btn.setButtonText(t('common.cancel')).onClick(() => {
           this.resolved = true;
           this.resolve(false);
           this.close();

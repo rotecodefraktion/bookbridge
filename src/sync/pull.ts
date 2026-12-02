@@ -28,6 +28,7 @@ import {
 } from './engine';
 import { BookBridgeSettings } from '../settings';
 import { log, debug } from '../utils/logger';
+import { t } from '../i18n';
 
 interface PageInfo {
   id: number;
@@ -72,7 +73,7 @@ export async function pullSync(
 ): Promise<SyncResult> {
   const result = createEmptySyncResult();
 
-  setStatus('Loading books...');
+  setStatus(t('status.loadingBooks'));
   const books = await client.getAllBooks();
 
   // Filter by selection
@@ -81,12 +82,12 @@ export async function pullSync(
     : books.filter((b) => isBookSelected(b.id, settings.selectedBookIds));
 
   if (selectedBooks.length === 0) {
-    new Notice('BookBridge: No books to pull');
+    new Notice(`BookBridge: ${t('notice.noBooksToPull')}`);
     return result;
   }
 
   // Collect all pages from selected books
-  setStatus('Loading book contents...');
+  setStatus(t('status.loadingBookContents'));
   const { pages, books: bookStructure } = await collectPages(client, selectedBooks);
 
   const mapping = await loadMapping(app.vault);
@@ -109,7 +110,7 @@ export async function pullSync(
 
   for (const page of pages) {
     processed++;
-    setStatus(`Pulling ${processed}/${total}: ${page.name}`);
+    setStatus(t('status.pullingPage', { current: processed, total, name: page.name }));
 
     try {
       await pullPage(app, client, settings, mapping, conversionContext, page, result);
@@ -121,15 +122,15 @@ export async function pullSync(
 
   await saveMapping(app.vault, mapping);
 
-  setStatus('Generating index files...');
+  setStatus(t('status.generatingIndex'));
   await generateIndexFiles(app, settings, pages, bookStructure);
 
-  setStatus('Injecting navigation...');
+  setStatus(t('status.injectingNavigation'));
   await injectNavigation(app, settings, pages, bookStructure);
 
   const summary = formatSyncSummary(result);
   log(`Pull complete — ${result.pulled} pulled, ${result.skipped} skipped, ${result.errors.length} errors`);
-  new Notice(`BookBridge: Pull complete — ${summary}`);
+  new Notice(`BookBridge: ${t('notice.pullComplete', { summary })}`);
 
   return result;
 }

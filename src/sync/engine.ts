@@ -1,4 +1,5 @@
 import { MappingEntry } from '../models/mapping';
+import { t } from '../i18n';
 
 /**
  * DJB2 hash with configurable seed.
@@ -102,10 +103,10 @@ export function createEmptySyncResult(): SyncResult {
 
 export function formatSyncSummary(result: SyncResult): string {
   const parts: string[] = [];
-  if (result.pulled > 0) parts.push(`${result.pulled} pulled`);
-  if (result.pushed > 0) parts.push(`${result.pushed} pushed`);
-  if (result.skipped > 0) parts.push(`${result.skipped} skipped`);
-  if (result.conflicts > 0) parts.push(`${result.conflicts} conflicts`);
-  if (result.errors.length > 0) parts.push(`${result.errors.length} errors`);
-  return parts.length > 0 ? parts.join(', ') : 'No changes';
+  if (result.pulled > 0) parts.push(t('summary.pulled', { count: result.pulled }));
+  if (result.pushed > 0) parts.push(t('summary.pushed', { count: result.pushed }));
+  if (result.skipped > 0) parts.push(t('summary.skipped', { count: result.skipped }));
+  if (result.conflicts > 0) parts.push(t('summary.conflicts', { count: result.conflicts }));
+  if (result.errors.length > 0) parts.push(t('summary.errors', { count: result.errors.length }));
+  return parts.length > 0 ? parts.join(', ') : t('summary.noChanges');
 }

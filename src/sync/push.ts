@@ -35,6 +35,7 @@ import {
 import { BookBridgeSettings } from '../settings';
 import { showPushConfirmModal, PushCandidate } from '../ui/push-confirm';
 import { log, debug, warn } from '../utils/logger';
+import { t } from '../i18n';
 
 /** Candidate with existing frontmatter (known to BookStack). */
 interface ExistingCandidate {
@@ -132,7 +133,7 @@ export async function pushSync(
   const result = createEmptySyncResult();
 
   log('Push scanning files...');
-  setStatus('Scanning local files...');
+  setStatus(t('status.scanningLocal'));
   const mapping = await loadMapping(app.vault);
 
   // Find all markdown files in the sync folder
@@ -209,7 +210,7 @@ export async function pushSync(
       // Resolve book name to ID and check against selection
       if (singleBookId || settings.selectedBookIds.length > 0) {
         if (!allBooks) {
-          setStatus('Fetching BookStack books...');
+          setStatus(t('status.fetchingBooks'));
           allBooks = await client.getAllBooks();
         }
         const bookId = await resolveBookId(derived.bookName, allBooks);
@@ -254,7 +255,7 @@ export async function pushSync(
 
   if (candidates.length === 0) {
     log('Push — no local changes to push');
-    new Notice('BookBridge: No local changes to push');
+    new Notice(`BookBridge: ${t('notice.noLocalChanges')}`);
     return result;
   }
 
@@ -270,7 +271,7 @@ export async function pushSync(
 
   const confirmed = await showPushConfirmModal(app, pushCandidates);
   if (!confirmed) {
-    new Notice('BookBridge: Push cancelled');
+    new Notice(`BookBridge: ${t('notice.pushCancelled')}`);
     return result;
   }
 
@@ -280,7 +281,7 @@ export async function pushSync(
   // Pre-fetch all books once for resolving new file book/chapter IDs (if not already fetched)
   const hasNewFiles = candidates.some((c) => c.isNewFile);
   if (hasNewFiles && !allBooks) {
-    setStatus('Fetching BookStack books...');
+    setStatus(t('status.fetchingBooks'));
     allBooks = await client.getAllBooks();
   }
 
@@ -289,7 +290,7 @@ export async function pushSync(
 
   for (const candidate of candidates) {
     processed++;
-    setStatus(`Pushing ${processed}/${total}: ${candidate.file.basename}`);
+    setStatus(t('status.pushingPage', { current: processed, total, name: candidate.file.basename }));
 
     try {
       if (candidate.isNewFile) {
@@ -337,14 +338,14 @@ export async function pushSync(
   // first pages were converted, so links to them became search links.
   // Re-render the pushed pages whose links now resolve.
   if (candidates.some((c) => c.isNewFile || !c.entry)) {
-    setStatus('Updating links between new pages...');
+    setStatus(t('status.relinking'));
     await relinkPushedPages(app, client, mapping, settings, candidates, conversionContext, result);
   }
 
   await saveMapping(app.vault, mapping);
 
   const summary = formatSyncSummary(result);
-  new Notice(`BookBridge: Push complete — ${summary}`);
+  new Notice(`BookBridge: ${t('notice.pushComplete', { summary })}`);
 
   return result;
 }

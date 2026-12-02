@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from 'obsidian';
+import { t } from '../i18n';
 
 export function showHttpWarningModal(app: App): Promise<boolean> {
   return new Promise((resolve) => {
@@ -20,18 +21,18 @@ class HttpWarningModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
 
-    contentEl.createEl('h2', { text: '\u26a0\ufe0f Unsichere Verbindung' });
+    contentEl.createEl('h2', { text: t('http.title') });
     contentEl.createEl('p', {
-      text: 'Die BookStack URL verwendet HTTP statt HTTPS. Dein API-Token wird unverschl\u00fcsselt \u00fcbertragen und kann von Dritten mitgelesen werden.',
+      text: t('http.body'),
     });
     contentEl.createEl('p', {
-      text: 'F\u00fcr lokale Entwicklung (localhost) ist das akzeptabel. F\u00fcr Server im Internet sollte HTTPS verwendet werden.',
+      text: t('http.hint'),
     });
 
     new Setting(contentEl)
       .addButton((btn) =>
         btn
-          .setButtonText('Trotzdem verbinden')
+          .setButtonText(t('http.connectAnyway'))
           .setWarning()
           .onClick(() => {
             this.resolved = true;
@@ -40,7 +41,7 @@ class HttpWarningModal extends Modal {
           }),
       )
       .addButton((btn) =>
-        btn.setButtonText('Abbrechen').onClick(() => {
+        btn.setButtonText(t('common.cancel')).onClick(() => {
           this.resolved = true;
           this.resolve(false);
           this.close();

@@ -11,6 +11,7 @@ import {
   DeleteResolution,
   showDeleteConfirmModal,
 } from '../ui/delete-confirm';
+import { t } from '../i18n';
 
 export interface DeleteResult {
   deletedRemote: number;
@@ -78,7 +79,7 @@ export async function deleteSync(
   if (candidates.length === 0) return result;
 
   // Show confirmation modal — always, regardless of conflict strategy
-  setStatus('Awaiting delete confirmation...');
+  setStatus(t('status.awaitingDelete'));
   const resolutions = await showDeleteConfirmModal(app, candidates);
 
   // Execute resolutions

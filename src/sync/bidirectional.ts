@@ -29,6 +29,7 @@ import {
 } from '../ui/conflict-modal';
 import { deleteSync } from './delete';
 import { log, debug } from '../utils/logger';
+import { t } from '../i18n';
 
 interface SyncItem {
   bookstackId: number;
@@ -48,11 +49,11 @@ export async function bidirectionalSync(
 ): Promise<SyncResult> {
   const result = createEmptySyncResult();
 
-  setStatus('Loading mapping...');
+  setStatus(t('status.loadingMapping'));
   const mapping = await loadMapping(app.vault);
 
   // Step 1: Get remote state
-  setStatus('Loading remote state...');
+  setStatus(t('status.loadingRemote'));
   const books = await client.getAllBooks();
   const selectedBooks = singleBookId
     ? books.filter((b) => b.id === singleBookId)
@@ -76,7 +77,7 @@ export async function bidirectionalSync(
   }
 
   // Step 2: Calculate local state
-  setStatus('Scanning local files...');
+  setStatus(t('status.scanningLocal'));
   const syncFolder = normalizePath(settings.syncFolder);
   const localFiles = app.vault.getFiles().filter(
     (f) => f.path.startsWith(syncFolder + '/') && f.extension === 'md',
@@ -222,7 +223,13 @@ export async function bidirectionalSync(
   // Step 5: Execute pull for remote-changed pages
   const needsPush = toPush.length > 0 || newLocal.length > 0;
   if (toPull.length > 0 || needsPush) {
-    setStatus(`Syncing: ${toPull.length} pull, ${toPush.length} push, ${newLocal.length} new local...`);
+    setStatus(
+      t('status.syncingCounts', {
+        pull: toPull.length,
+        push: toPush.length,
+        newLocal: newLocal.length,
+      }),
+    );
 
     // Pull
     if (toPull.length > 0) {
@@ -278,7 +285,7 @@ export async function bidirectionalSync(
   }
 
   const summary = formatSyncSummary(result);
-  new Notice(`BookBridge: Sync complete — ${summary}`);
+  new Notice(`BookBridge: ${t('notice.syncComplete', { summary })}`);
 
   return result;
 }
