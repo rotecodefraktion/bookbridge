@@ -333,6 +333,14 @@ export async function pushSync(
     }
   }
 
+  // Second pass: pages created in this run were not in the mapping while the
+  // first pages were converted, so links to them became search links.
+  // Re-render the pushed pages whose links now resolve.
+  if (candidates.some((c) => c.isNewFile || !c.entry)) {
+    setStatus('Updating links between new pages...');
+    await relinkPushedPages(app, client, mapping, settings, candidates, conversionContext, result);
+  }
+
   await saveMapping(app.vault, mapping);
 
   const summary = formatSyncSummary(result);
@@ -613,6 +621,60 @@ async function uploadLocalImages(
   }
 
   return assetToUrl;
+}
+
+async function relinkPushedPages(
+  app: App,
+  client: BookStackClient,
+  mapping: MappingData,
+  settings: BookBridgeSettings,
+  candidates: PushCandidateEntry[],
+  firstContext: ReverseConversionContext,
+  result: SyncResult,
+): Promise<void> {
+  const finalContext = buildConversionContext(app, mapping, settings);
+
+  for (const candidate of candidates) {
+    const content = stripNavLine(candidate.content);
+    if (!content.includes('[[')) continue;
+
+    const entry = findEntryByPath(mapping, candidate.file.path);
+    if (!entry) continue; // push of this file failed
+
+    // Cheap check without images: did any link resolve differently?
+    const before = markdownToHtml(content, { ...firstContext, embedToUrl: new Map() });
+    const after = markdownToHtml(content, { ...finalContext, embedToUrl: new Map() });
+    if (before === after) continue;
+
+    try {
+      const assetToUrl = await uploadLocalImages(app, client, content, entry.bookstackId, settings);
+      const embedToUrl = await uploadEmbeddedImages(app, client, content, candidate.file, entry.bookstackId);
+      const html = markdownToHtml(content, {
+        ...finalContext,
+        assetToUrl: new Map([...finalContext.assetToUrl, ...assetToUrl]),
+        embedToUrl,
+      });
+      const updated = await client.updatePage(entry.bookstackId, { html });
+      debug(`Relinked "${candidate.file.basename}"`);
+
+      entry.bookstackUpdatedAt = updated.updated_at;
+      upsertEntry(mapping, entry);
+      await setFrontmatter(app, candidate.file, {
+        bookstack_id: entry.bookstackId,
+        bookstack_type: 'page',
+        bookstack_updated_at: updated.updated_at,
+        bookstack_book_id: entry.bookstackBookId,
+        bookstack_chapter_id: entry.bookstackChapterId ?? undefined,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result.errors.push({
+        pageId: entry.bookstackId,
+        pageName: candidate.file.basename,
+        error: `Relink failed: ${message}`,
+      });
+    }
+  }
 }
 
 /**
