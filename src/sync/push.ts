@@ -11,7 +11,15 @@ import {
   loadMapping,
   saveMapping,
 } from '../models/mapping';
-import { readFrontmatter, stripFrontmatter, stripNavLine, setFrontmatter, BookBridgeFrontmatter } from '../models/frontmatter';
+import {
+  readFrontmatter,
+  stripFrontmatter,
+  stripNavLine,
+  setFrontmatter,
+  BookBridgeFrontmatter,
+  normalizeObsidianTags,
+  mergeTagsForPush,
+} from '../models/frontmatter';
 import {
   isBookSelected,
   computeHash,
@@ -374,11 +382,13 @@ async function pushNewPage(
   const placeholderHtml = markdownToHtml(cleanContent, context);
   debug(`Push creating page "${file.basename}" with placeholder HTML`);
 
+  const localTags = readLocalTags(app, file);
   const newPage = await client.createPage({
     book_id: bookId,
     chapter_id: chapterId,
     name: file.basename,
     html: placeholderHtml,
+    ...(localTags.length > 0 ? { tags: mergeTagsForPush(localTags, []) } : {}),
   });
 
   // Step 2: Upload local images now that we have the page ID
@@ -443,12 +453,26 @@ async function pushPage(
     assetToUrl: new Map([...context.assetToUrl, ...assetToUrl]),
   };
   const html = markdownToHtml(cleanContent, pushContext);
+  const localTags = readLocalTags(app, file);
 
   if (existingEntry) {
+    // Keep tags with a value set in BookStack; Obsidian tags replace the value-less ones
+    let tags: { name: string; value: string }[] | undefined;
+    if (localTags.length > 0) {
+      let remoteTags: { name: string; value: string }[] = [];
+      try {
+        remoteTags = (await client.getPage(frontmatter.bookstack_id)).tags ?? [];
+      } catch {
+        // Page tags could not be read: send only the local ones
+      }
+      tags = mergeTagsForPush(localTags, remoteTags);
+    }
+
     // Update existing page
     const updatedPage = await client.updatePage(frontmatter.bookstack_id, {
       name: file.basename,
       html,
+      ...(tags ? { tags } : {}),
     });
 
     // Update frontmatter with new timestamp
@@ -473,6 +497,7 @@ async function pushPage(
       chapter_id: frontmatter.bookstack_chapter_id,
       name: file.basename,
       html,
+      ...(localTags.length > 0 ? { tags: mergeTagsForPush(localTags, []) } : {}),
     });
 
     // Update frontmatter
@@ -579,6 +604,12 @@ async function uploadLocalImages(
   }
 
   return assetToUrl;
+}
+
+/** Obsidian tags of a note (frontmatter `tags`), without `#`. */
+function readLocalTags(app: App, file: TFile): string[] {
+  const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+  return normalizeObsidianTags(fm?.tags ?? fm?.tag);
 }
 
 function buildConversionContext(

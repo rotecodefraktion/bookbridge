@@ -11,7 +11,12 @@ import {
   loadMapping,
   saveMapping,
 } from '../models/mapping';
-import { setFrontmatter, stripFrontmatter } from '../models/frontmatter';
+import {
+  setFrontmatter,
+  stripFrontmatter,
+  extractFrontmatterBlock,
+  obsidianTagsFromRemote,
+} from '../models/frontmatter';
 import { sanitizeFileName } from '../utils/sanitize';
 import { buildPagePath } from '../utils/paths';
 import {
@@ -270,15 +275,28 @@ async function pullPage(
   const folderPath = vaultPath.substring(0, vaultPath.lastIndexOf('/'));
   await ensureFolder(app, folderPath);
 
+  // Keep the note's own frontmatter (aliases, tags, cssclasses, …): the body
+  // comes from BookStack, the metadata Obsidian relies on stays local.
+  const existingFile = app.vault.getAbstractFileByPath(normalizePath(vaultPath));
+  let preservedFrontmatter = '';
+  if (existingFile && existingFile instanceof TFile) {
+    preservedFrontmatter = extractFrontmatterBlock(await app.vault.read(existingFile));
+  }
+
   // Create or update file
-  const file = await createOrModify(app, vaultPath, markdown);
-  await setFrontmatter(app, file, {
-    bookstack_id: page.id,
-    bookstack_type: 'page',
-    bookstack_updated_at: fullPage.updated_at,
-    bookstack_book_id: page.bookId,
-    bookstack_chapter_id: page.chapterId ?? undefined,
-  });
+  const file = await createOrModify(app, vaultPath, preservedFrontmatter + markdown);
+  await setFrontmatter(
+    app,
+    file,
+    {
+      bookstack_id: page.id,
+      bookstack_type: 'page',
+      bookstack_updated_at: fullPage.updated_at,
+      bookstack_book_id: page.bookId,
+      bookstack_chapter_id: page.chapterId ?? undefined,
+    },
+    obsidianTagsFromRemote(fullPage.tags),
+  );
 
   // Re-compute hash after frontmatter processing to match what bidirectional sync will compute
   const finalContent = await app.vault.read(file);
