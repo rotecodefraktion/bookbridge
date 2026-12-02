@@ -22,6 +22,8 @@ export interface BookBridgeSettings {
   debug: boolean;
   /** UI language: a supported locale, or `auto` to follow Obsidian / the OS */
   language: LanguageSetting;
+  /** Ask for confirmation before connecting to a non-local `http://` URL */
+  warnInsecureHttp: boolean;
 }
 
 export const DEFAULT_SETTINGS: BookBridgeSettings = {
@@ -38,6 +40,7 @@ export const DEFAULT_SETTINGS: BookBridgeSettings = {
   selectedBookIds: [],
   debug: false,
   language: 'auto',
+  warnInsecureHttp: true,
 };
 
 export class BookBridgeSettingTab extends PluginSettingTab {
@@ -89,6 +92,16 @@ export class BookBridgeSettingTab extends PluginSettingTab {
             this.plugin.settings.baseUrl = value.trim().replace(/\/+$/, '');
             await this.plugin.saveSettings();
           }),
+      );
+
+    new Setting(containerEl)
+      .setName(t('settings.warnHttp.name'))
+      .setDesc(t('settings.warnHttp.desc'))
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.warnInsecureHttp).onChange(async (value) => {
+          this.plugin.settings.warnInsecureHttp = value;
+          await this.plugin.saveSettings();
+        }),
       );
 
     new Setting(containerEl)
@@ -276,7 +289,9 @@ export class BookBridgeSettingTab extends PluginSettingTab {
 
     if (!baseUrl.startsWith('https://')) {
       if (baseUrl.startsWith('http://')) {
-        new Notice(`BookBridge: ${t('notice.httpInsecure')}`);
+        if (this.plugin.settings.warnInsecureHttp) {
+          new Notice(`BookBridge: ${t('notice.httpInsecure')}`);
+        }
       } else {
         new Notice(`BookBridge: ${t('notice.urlMustBeHttps')}`);
         return;

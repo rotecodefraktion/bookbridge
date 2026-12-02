@@ -39,6 +39,7 @@ Version 1.2.0 focuses on making a note look the same after it went Obsidian → 
 **Interface**
 
 - **Languages** — the UI is available in English (default), German, Italian, French and Spanish. The new **Language** setting defaults to *Automatic*, which follows the Obsidian language and falls back to the operating system language. The insecure-connection warning, previously German only, is now translated as well.
+- **HTTP warning** — the insecure-connection dialog is shown at most once per session (it used to pile up with auto sync while Obsidian was idle) and can be turned off with the new **Warn about insecure HTTP** setting.
 
 ## Installation
 
@@ -99,6 +100,7 @@ Replace the three files in `{vault}/.obsidian/plugins/bookbridge/` with the new 
 |---------|---------|-------------|
 | Language | Automatic | UI language: Automatic (Obsidian, then OS language), English, Deutsch, Italiano, Français, Español |
 | BookStack URL | — | Base URL of your BookStack instance |
+| Warn about insecure HTTP | On | Ask before connecting to a non-local `http://` URL (asked once per session) |
 | API Token ID / Secret | — | BookStack API token |
 | Sync Folder | `BookStack` | Vault folder for synced content |
 | Sync Mode | Bidirectional | Pull only, Push only, or Bidirectional |

@@ -80,6 +80,9 @@ export const fr: Translations = {
   'settings.connection.heading': 'Connexion',
   'settings.url.name': 'URL de BookStack',
   'settings.url.desc': 'URL de base de votre instance BookStack (ex. https://books.example.com)',
+  'settings.warnHttp.name': 'Avertir en cas de HTTP non sécurisé',
+  'settings.warnHttp.desc':
+    'Demander une confirmation avant de se connecter à une URL BookStack en HTTP au lieu de HTTPS (les adresses locales comme localhost ne sont pas concernées). Ne le désactivez que sur un réseau de confiance.',
   'settings.tokenId.name': "ID du jeton d'API",
   'settings.tokenId.desc': "L'ID de votre jeton d'API BookStack",
   'settings.tokenId.placeholder': 'ID du jeton',

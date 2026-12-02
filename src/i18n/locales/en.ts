@@ -83,6 +83,9 @@ export const en = {
   'settings.connection.heading': 'Connection',
   'settings.url.name': 'BookStack URL',
   'settings.url.desc': 'Base URL of your BookStack instance (e.g. https://books.example.com)',
+  'settings.warnHttp.name': 'Warn about insecure HTTP',
+  'settings.warnHttp.desc':
+    'Ask for confirmation before connecting to a BookStack URL that uses HTTP instead of HTTPS (local addresses such as localhost are never asked about). Turn this off only on a network you trust.',
   'settings.tokenId.name': 'API token ID',
   'settings.tokenId.desc': 'Your BookStack API token ID',
   'settings.tokenId.placeholder': 'Token ID',

@@ -162,9 +162,10 @@ export default class BookBridgePlugin extends Plugin {
    * Ask once before using an HTTP URL. The answer is remembered for the
    * session, and callers arriving while the dialog is open (e.g. auto sync
    * ticks while Obsidian is idle) wait for that dialog instead of opening
-   * another one.
+   * another one. Disabled by the `warnInsecureHttp` setting.
    */
   private async confirmInsecureUrl(baseUrl: string, auto: boolean): Promise<boolean> {
+    if (!this.settings.warnInsecureHttp) return true;
     if (this.httpAcceptedUrl === baseUrl) return true;
     if (auto && this.httpDeclinedUrl === baseUrl) return false;
 
