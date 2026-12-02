@@ -438,7 +438,7 @@ function addComplexTableWarningRule(turndown: TurndownService): void {
       return false;
     },
     replacement: (content: string) => {
-      return `\n<!-- BookBridge: Tabelle enthält Colspan/Rowspan — Layout kann abweichen -->\n${content}\n`;
+      return `\n<!-- BookBridge: table uses colspan/rowspan — layout may differ -->\n${content}\n`;
     },
   });
 }
