@@ -1,6 +1,6 @@
 import TurndownService from 'turndown';
 import { gfm } from '@joplin/turndown-plugin-gfm';
-import { UNRESOLVED_WIKILINK_PARAM } from './md-to-html';
+import { OBSIDIAN_EMBED_ALT_PREFIX, UNRESOLVED_WIKILINK_PARAM } from './md-to-html';
 
 export interface ConversionContext {
   baseUrl: string;
@@ -31,6 +31,7 @@ export function createTurndownService(context: ConversionContext): TurndownServi
   addCodeBlockRule(turndown);
   addDetailsSummaryRule(turndown);
   addLinkedImageRule(turndown);
+  addObsidianEmbedRule(turndown);
   addInternalLinkRule(turndown, context);
   addDrawingRule(turndown, context);
   addComplexTableWarningRule(turndown);
@@ -196,10 +197,34 @@ function addLinkedImageRule(turndown: TurndownService): void {
       const img = el.querySelector('img');
       if (!img) return _content;
 
+      const embed = obsidianEmbedFromImg(img);
+      if (embed) return embed;
+
       const src = img.getAttribute('src') || '';
       const alt = img.getAttribute('alt') || '';
       return `![${alt}](${src})`;
     },
+  });
+}
+
+/** `<img alt="obsidian-embed:x.png|250">` → `![[x.png|250]]`, otherwise null. */
+function obsidianEmbedFromImg(img: Element): string | null {
+  const alt = img.getAttribute('alt') || '';
+  if (!alt.startsWith(OBSIDIAN_EMBED_ALT_PREFIX)) return null;
+  const inner = alt.slice(OBSIDIAN_EMBED_ALT_PREFIX.length);
+  if (!inner.trim()) return null;
+  // Inside a table cell the gfm plugin escapes `|` itself.
+  return `![[${inner}]]`;
+}
+
+/** Images pushed from Obsidian embeds → back to `![[...]]` */
+function addObsidianEmbedRule(turndown: TurndownService): void {
+  turndown.addRule('obsidian-embed', {
+    filter: (node: HTMLElement) =>
+      node.nodeName === 'IMG' &&
+      (node.getAttribute('alt') || '').startsWith(OBSIDIAN_EMBED_ALT_PREFIX),
+    replacement: (_content: string, node: Node) =>
+      obsidianEmbedFromImg(node as HTMLElement) ?? '',
   });
 }
 

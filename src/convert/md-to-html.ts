@@ -6,10 +6,28 @@ export interface ReverseConversionContext {
   titleToPath: Map<string, string>;
   /** Map of local asset path → BookStack image URL */
   assetToUrl: Map<string, string>;
+  /**
+   * Map of Obsidian embed target (as written inside `![[...]]`, before the
+   * first `|`) → BookStack image URL. Filled by push after uploading the
+   * resolved vault file.
+   */
+  embedToUrl?: Map<string, string>;
 }
+
+/**
+ * Marker stored in the `alt` attribute of images that come from an Obsidian
+ * embed (`![[file.png|250]]`). Pull uses it to restore the original embed.
+ */
+export const OBSIDIAN_EMBED_ALT_PREFIX = 'obsidian-embed:';
 
 /** Query parameter marking links to notes that do not exist in BookStack (yet). */
 export const UNRESOLVED_WIKILINK_PARAM = 'bbwl';
+
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|svg|webp|bmp|avif)$/i;
+
+export function isImageTarget(target: string): boolean {
+  return IMAGE_EXTENSIONS.test(target.trim());
+}
 
 /**
  * Split the inside of a wikilink/embed into target and display/options.
@@ -36,6 +54,14 @@ export function lookupTitle(map: Map<string, string>, title: string): string | u
   return undefined;
 }
 
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
  * Convert Obsidian Markdown to BookStack-compatible HTML.
  * Pre-processes callouts, wikilinks, and local images, then uses
@@ -51,6 +77,10 @@ export function markdownToHtml(
 
   // Pre-process: Obsidian callouts → BookStack callouts
   html = convertCallouts(html);
+
+  // Pre-process: Obsidian image embeds → <img> (must run before wikilinks,
+  // because `![[x.png]]` contains `[[x.png]]`)
+  html = convertEmbeds(html, context);
 
   // Pre-process: Wikilinks → HTML links
   html = convertWikilinks(html, context);
@@ -85,6 +115,47 @@ function convertCallouts(md: string): string {
       .join('\n')
       .trim();
     return `<p class="callout ${type}">${content}</p>\n`;
+  });
+}
+
+/**
+ * Obsidian image embeds → <img>.
+ * `![[00001.png | center | 250]]` becomes
+ * `<img src="…" alt="obsidian-embed:00001.png | center | 250" width="250" class="align-center">`.
+ * The original embed text is kept in `alt` so pull can restore it verbatim.
+ * Non-image embeds (note transclusions) are left for convertWikilinks, which
+ * keeps the leading `!` so the embed survives a round trip.
+ */
+function convertEmbeds(md: string, context: ReverseConversionContext): string {
+  return md.replace(/!\[\[([^\]]+)\]\]/g, (match, inner: string) => {
+    const { target, rest } = splitWikilinkInner(inner);
+    if (!isImageTarget(target)) return match;
+
+    const url = context.embedToUrl?.get(target);
+    if (!url) return match; // not uploaded → leave untouched
+
+    const options = (rest ?? '').split('|').map((o) => o.trim()).filter(Boolean);
+    let width: string | null = null;
+    let height: string | null = null;
+    let align: string | null = null;
+    for (const option of options) {
+      const size = option.match(/^(\d+)(?:x(\d+))?$/);
+      if (size) {
+        width = size[1];
+        height = size[2] ?? null;
+      } else if (/^(left|right|center)$/i.test(option)) {
+        align = option.toLowerCase();
+      }
+    }
+
+    const attrs = [
+      `src="${escapeAttr(url)}"`,
+      `alt="${escapeAttr(OBSIDIAN_EMBED_ALT_PREFIX + inner.replace(/\\\|/g, '|'))}"`,
+    ];
+    if (width) attrs.push(`width="${width}"`);
+    if (height) attrs.push(`height="${height}"`);
+    if (align) attrs.push(`class="align-${align}"`);
+    return `<img ${attrs.join(' ')}>`;
   });
 }
 

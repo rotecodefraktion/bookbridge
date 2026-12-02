@@ -1,7 +1,12 @@
 import { App, Notice, TFile, normalizePath } from 'obsidian';
 import { BookStackClient } from '../api/client';
 import { BookStackBook, BookStackBookContents, BookStackImage } from '../api/types';
-import { markdownToHtml, ReverseConversionContext } from '../convert/md-to-html';
+import {
+  markdownToHtml,
+  ReverseConversionContext,
+  splitWikilinkInner,
+  isImageTarget,
+} from '../convert/md-to-html';
 import {
   MappingData,
   MappingEntry,
@@ -393,12 +398,14 @@ async function pushNewPage(
 
   // Step 2: Upload local images now that we have the page ID
   const assetToUrl = await uploadLocalImages(app, client, cleanContent, newPage.id, settings);
+  const embedToUrl = await uploadEmbeddedImages(app, client, cleanContent, file, newPage.id);
 
   // Step 3: If images were uploaded, update the page with final HTML containing BookStack URLs
-  if (assetToUrl.size > 0) {
+  if (assetToUrl.size > 0 || embedToUrl.size > 0) {
     const pushContext: ReverseConversionContext = {
       ...context,
       assetToUrl: new Map([...context.assetToUrl, ...assetToUrl]),
+      embedToUrl,
     };
     const finalHtml = markdownToHtml(cleanContent, pushContext);
     debug(`Push updating page "${file.basename}" with ${assetToUrl.size} uploaded image(s)`);
@@ -448,9 +455,11 @@ async function pushPage(
 
   // Upload local images and build asset-to-URL map
   const assetToUrl = await uploadLocalImages(app, client, cleanContent, frontmatter.bookstack_id, settings);
+  const embedToUrl = await uploadEmbeddedImages(app, client, cleanContent, file, frontmatter.bookstack_id);
   const pushContext: ReverseConversionContext = {
     ...context,
     assetToUrl: new Map([...context.assetToUrl, ...assetToUrl]),
+    embedToUrl,
   };
   const html = markdownToHtml(cleanContent, pushContext);
   const localTags = readLocalTags(app, file);
@@ -604,6 +613,91 @@ async function uploadLocalImages(
   }
 
   return assetToUrl;
+}
+
+/**
+ * Upload the images referenced by Obsidian embeds (`![[00001.png|250]]`).
+ * Each target is resolved like Obsidian does (shortest path, relative to the
+ * note), so images can live anywhere in the vault.
+ * Returns a map of embed target (as written) → BookStack image URL.
+ */
+async function uploadEmbeddedImages(
+  app: App,
+  client: BookStackClient,
+  markdown: string,
+  sourceFile: TFile,
+  pageId: number,
+): Promise<Map<string, string>> {
+  const embedToUrl = new Map<string, string>();
+  const targets = new Set<string>();
+  const embedRegex = /!\[\[([^\]]+)\]\]/g;
+  let match;
+  while ((match = embedRegex.exec(markdown)) !== null) {
+    const { target } = splitWikilinkInner(match[1]);
+    if (isImageTarget(target)) targets.add(target);
+  }
+  if (targets.size === 0) return embedToUrl;
+
+  const existingByName = await fetchExistingImages(client, pageId);
+
+  for (const target of targets) {
+    const resolved = app.metadataCache.getFirstLinkpathDest(target, sourceFile.path);
+    if (!resolved) {
+      warn(`Embedded image not found in vault: ${target}`);
+      continue;
+    }
+    try {
+      const url = await uploadVaultImage(app, client, resolved.path, pageId, existingByName);
+      if (url) embedToUrl.set(target, url);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`BookBridge: Failed to upload embedded image "${target}": ${msg}`);
+    }
+  }
+
+  return embedToUrl;
+}
+
+async function fetchExistingImages(
+  client: BookStackClient,
+  pageId: number,
+): Promise<Map<string, BookStackImage>> {
+  const existingByName = new Map<string, BookStackImage>();
+  try {
+    const response = await client.getImagesForPage(pageId);
+    for (const img of response.data) {
+      existingByName.set(img.name.toLowerCase(), img);
+    }
+  } catch {
+    // If we can't fetch existing images, just upload everything
+  }
+  return existingByName;
+}
+
+/** Upload one vault file to the page's gallery, reusing an existing image with the same name. */
+async function uploadVaultImage(
+  app: App,
+  client: BookStackClient,
+  vaultPath: string,
+  pageId: number,
+  existingByName: Map<string, BookStackImage>,
+): Promise<string | null> {
+  const normalizedPath = normalizePath(vaultPath);
+  if (!(await app.vault.adapter.exists(normalizedPath))) {
+    warn(`Image file not found: ${vaultPath}`);
+    return null;
+  }
+  const filename = normalizedPath.split('/').pop() ?? 'image.png';
+  const existing = existingByName.get(filename.toLowerCase());
+  if (existing) {
+    debug(`Image already exists, skipping upload: ${filename}`);
+    return existing.url;
+  }
+  const imageData = await app.vault.adapter.readBinary(normalizedPath);
+  debug(`Uploading image ${filename} to page ${pageId}`);
+  const uploaded = await client.uploadImage(pageId, filename, imageData);
+  existingByName.set(filename.toLowerCase(), uploaded);
+  return uploaded.url;
 }
 
 /** Obsidian tags of a note (frontmatter `tags`), without `#`. */
