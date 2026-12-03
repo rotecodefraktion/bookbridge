@@ -1,10 +1,19 @@
 import TurndownService from 'turndown';
 import { gfm } from '@joplin/turndown-plugin-gfm';
+import { OBSIDIAN_EMBED_ALT_PREFIX, UNRESOLVED_WIKILINK_PARAM } from './md-to-html';
 
 export interface ConversionContext {
   baseUrl: string;
-  /** Map of BookStack page slug → local vault page title (for internal link rewriting) */
+  /**
+   * Map of BookStack page slug → local vault page title (for internal link rewriting).
+   * Page IDs are stored too, under the key `id:<pageId>`, to resolve `/link/<id>` URLs.
+   */
   slugToTitle: Map<string, string>;
+}
+
+/** Key used in ConversionContext.slugToTitle for page-ID lookups. */
+export function pageIdKey(id: number | string): string {
+  return `id:${id}`;
 }
 
 export function createTurndownService(context: ConversionContext): TurndownService {
@@ -21,7 +30,9 @@ export function createTurndownService(context: ConversionContext): TurndownServi
   addCalloutRule(turndown);
   addCodeBlockRule(turndown);
   addDetailsSummaryRule(turndown);
+  addCompactListItemRule(turndown);
   addLinkedImageRule(turndown);
+  addObsidianEmbedRule(turndown);
   addInternalLinkRule(turndown, context);
   addDrawingRule(turndown, context);
   addComplexTableWarningRule(turndown);
@@ -187,10 +198,60 @@ function addLinkedImageRule(turndown: TurndownService): void {
       const img = el.querySelector('img');
       if (!img) return _content;
 
+      const embed = obsidianEmbedFromImg(img);
+      if (embed) return embed;
+
       const src = img.getAttribute('src') || '';
       const alt = img.getAttribute('alt') || '';
       return `![${alt}](${src})`;
     },
+  });
+}
+
+/**
+ * List items as Obsidian writes them (`- item`, `1. item`) instead of
+ * Turndown's default `-   item`, so a pull does not reformat every list.
+ */
+function addCompactListItemRule(turndown: TurndownService): void {
+  turndown.addRule('compact-list-item', {
+    filter: 'li',
+    replacement: (content: string, node: Node, options: TurndownService.Options) => {
+      const el = node as HTMLElement;
+      const parent = el.parentNode as HTMLElement | null;
+      let prefix = `${options.bulletListMarker ?? '-'} `;
+      if (parent && parent.nodeName === 'OL') {
+        const start = parent.getAttribute('start');
+        const index = Array.prototype.indexOf.call(parent.children, el);
+        prefix = `${start ? Number(start) + index : index + 1}. `;
+      }
+      const indent = ' '.repeat(prefix.length);
+      const body = content
+        .replace(/^\n+/, '')
+        .replace(/\n+$/, '\n')
+        .replace(/\n/gm, `\n${indent}`);
+      return prefix + body + (el.nextSibling && !/\n$/.test(body) ? '\n' : '');
+    },
+  });
+}
+
+/** `<img alt="obsidian-embed:x.png|250">` → `![[x.png|250]]`, otherwise null. */
+function obsidianEmbedFromImg(img: Element): string | null {
+  const alt = img.getAttribute('alt') || '';
+  if (!alt.startsWith(OBSIDIAN_EMBED_ALT_PREFIX)) return null;
+  const inner = alt.slice(OBSIDIAN_EMBED_ALT_PREFIX.length);
+  if (!inner.trim()) return null;
+  // Inside a table cell the gfm plugin escapes `|` itself.
+  return `![[${inner}]]`;
+}
+
+/** Images pushed from Obsidian embeds → back to `![[...]]` */
+function addObsidianEmbedRule(turndown: TurndownService): void {
+  turndown.addRule('obsidian-embed', {
+    filter: (node: HTMLElement) =>
+      node.nodeName === 'IMG' &&
+      (node.getAttribute('alt') || '').startsWith(OBSIDIAN_EMBED_ALT_PREFIX),
+    replacement: (_content: string, node: Node) =>
+      obsidianEmbedFromImg(node as HTMLElement) ?? '',
   });
 }
 
@@ -227,28 +288,21 @@ function addInternalLinkRule(
     filter: (node: HTMLElement) => {
       if (node.nodeName !== 'A') return false;
       const href = node.getAttribute('href') || '';
+      const path = stripBase(href, context.baseUrl);
+      if (path === null) return false;
       return (
-        href.startsWith('/books/') ||
-        href.startsWith(`${context.baseUrl}/books/`)
+        path.startsWith('/books/') ||
+        /^\/link\/\d+/.test(path) ||
+        isUnresolvedWikilink(path)
       );
     },
     replacement: (content: string, node: Node) => {
       const el = node as HTMLElement;
       const href = el.getAttribute('href') || '';
+      const path = stripBase(href, context.baseUrl) ?? href;
 
-      // Extract page slug from URL
-      const slug = extractPageSlug(href);
-      if (slug) {
-        const title = context.slugToTitle.get(slug);
-        if (title) {
-          // Link text matches title → simple wikilink
-          if (content.trim() === title) {
-            return `[[${title}]]`;
-          }
-          // Different display text
-          return `[[${title}|${content}]]`;
-        }
-      }
+      const wikilink = wikilinkFromPath(path, content, context);
+      if (wikilink) return wikilink;
 
       // Not in mapping → keep as full URL
       const fullUrl = href.startsWith('/')
@@ -257,6 +311,72 @@ function addInternalLinkRule(
       return `[${content}](${fullUrl})`;
     },
   });
+}
+
+/** Return the path part of an internal URL (relative or on baseUrl), else null. */
+function stripBase(href: string, baseUrl: string): string | null {
+  if (href.startsWith('/')) return href;
+  if (baseUrl && href.startsWith(`${baseUrl}/`)) return href.slice(baseUrl.length);
+  return null;
+}
+
+function isUnresolvedWikilink(path: string): boolean {
+  return (
+    path.startsWith('/search?') &&
+    new RegExp(`[?&]${UNRESOLVED_WIKILINK_PARAM}=1(?:&|$)`).test(path)
+  );
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, ' '));
+  } catch {
+    return value;
+  }
+}
+
+/** Build `[[Title]]`, `[[Title#Heading]]` or `[[Title|text]]` from an internal path. */
+function wikilinkFromPath(
+  path: string,
+  content: string,
+  context: ConversionContext,
+): string | null {
+  // Turndown escapes Markdown characters (e.g. `_` → `\_`); compare unescaped
+  const text = content.trim().replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, '$1');
+
+  // Link to a note that had no BookStack page when it was pushed
+  if (isUnresolvedWikilink(path)) {
+    const term = path.match(/[?&]term=([^&#]*)/);
+    if (!term) return null;
+    const target = safeDecode(term[1]);
+    if (!target) return null;
+    return text === '' || text === target ? `[[${target}]]` : `[[${target}|${content}]]`;
+  }
+
+  const [pathPart, rawHash] = splitHash(path);
+  let title: string | undefined;
+
+  const idMatch = pathPart.match(/^\/link\/(\d+)\/?$/);
+  if (idMatch) {
+    title = context.slugToTitle.get(pageIdKey(idMatch[1]));
+  } else {
+    const slug = extractPageSlug(pathPart);
+    if (slug) title = context.slugToTitle.get(slug);
+  }
+  if (!title) return null;
+
+  // BookStack's own heading anchors (#bkmrk-…) have no Obsidian equivalent
+  const heading = rawHash && !rawHash.startsWith('bkmrk-') ? safeDecode(rawHash) : null;
+  const target = heading ? `${title}#${heading}` : title;
+
+  if (text === target || (text === '' && !heading)) return `[[${target}]]`;
+  return `[[${target}|${content}]]`;
+}
+
+function splitHash(path: string): [string, string | null] {
+  const index = path.indexOf('#');
+  if (index === -1) return [path, null];
+  return [path.slice(0, index), path.slice(index + 1)];
 }
 
 function extractPageSlug(href: string): string | null {
@@ -318,7 +438,7 @@ function addComplexTableWarningRule(turndown: TurndownService): void {
       return false;
     },
     replacement: (content: string) => {
-      return `\n<!-- BookBridge: Tabelle enthält Colspan/Rowspan — Layout kann abweichen -->\n${content}\n`;
+      return `\n<!-- BookBridge: table uses colspan/rowspan — layout may differ -->\n${content}\n`;
     },
   });
 }

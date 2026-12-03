@@ -1,7 +1,12 @@
 import { App, Notice, TFile, normalizePath } from 'obsidian';
 import { BookStackClient } from '../api/client';
 import { BookStackBook, BookStackBookContents, BookStackImage } from '../api/types';
-import { markdownToHtml, ReverseConversionContext } from '../convert/md-to-html';
+import {
+  markdownToHtml,
+  ReverseConversionContext,
+  splitWikilinkInner,
+  isImageTarget,
+} from '../convert/md-to-html';
 import {
   MappingData,
   MappingEntry,
@@ -11,7 +16,15 @@ import {
   loadMapping,
   saveMapping,
 } from '../models/mapping';
-import { readFrontmatter, stripFrontmatter, stripNavLine, setFrontmatter, BookBridgeFrontmatter } from '../models/frontmatter';
+import {
+  readFrontmatter,
+  stripFrontmatter,
+  stripNavLine,
+  setFrontmatter,
+  BookBridgeFrontmatter,
+  normalizeObsidianTags,
+  mergeTagsForPush,
+} from '../models/frontmatter';
 import {
   isBookSelected,
   computeHash,
@@ -22,6 +35,7 @@ import {
 import { BookBridgeSettings } from '../settings';
 import { showPushConfirmModal, PushCandidate } from '../ui/push-confirm';
 import { log, debug, warn } from '../utils/logger';
+import { t } from '../i18n';
 
 /** Candidate with existing frontmatter (known to BookStack). */
 interface ExistingCandidate {
@@ -119,7 +133,7 @@ export async function pushSync(
   const result = createEmptySyncResult();
 
   log('Push scanning files...');
-  setStatus('Scanning local files...');
+  setStatus(t('status.scanningLocal'));
   const mapping = await loadMapping(app.vault);
 
   // Find all markdown files in the sync folder
@@ -196,7 +210,7 @@ export async function pushSync(
       // Resolve book name to ID and check against selection
       if (singleBookId || settings.selectedBookIds.length > 0) {
         if (!allBooks) {
-          setStatus('Fetching BookStack books...');
+          setStatus(t('status.fetchingBooks'));
           allBooks = await client.getAllBooks();
         }
         const bookId = await resolveBookId(derived.bookName, allBooks);
@@ -241,7 +255,7 @@ export async function pushSync(
 
   if (candidates.length === 0) {
     log('Push — no local changes to push');
-    new Notice('BookBridge: No local changes to push');
+    new Notice(`BookBridge: ${t('notice.noLocalChanges')}`);
     return result;
   }
 
@@ -257,17 +271,17 @@ export async function pushSync(
 
   const confirmed = await showPushConfirmModal(app, pushCandidates);
   if (!confirmed) {
-    new Notice('BookBridge: Push cancelled');
+    new Notice(`BookBridge: ${t('notice.pushCancelled')}`);
     return result;
   }
 
   // Build conversion context
-  const conversionContext = buildConversionContext(mapping, settings);
+  const conversionContext = buildConversionContext(app, mapping, settings);
 
   // Pre-fetch all books once for resolving new file book/chapter IDs (if not already fetched)
   const hasNewFiles = candidates.some((c) => c.isNewFile);
   if (hasNewFiles && !allBooks) {
-    setStatus('Fetching BookStack books...');
+    setStatus(t('status.fetchingBooks'));
     allBooks = await client.getAllBooks();
   }
 
@@ -276,7 +290,7 @@ export async function pushSync(
 
   for (const candidate of candidates) {
     processed++;
-    setStatus(`Pushing ${processed}/${total}: ${candidate.file.basename}`);
+    setStatus(t('status.pushingPage', { current: processed, total, name: candidate.file.basename }));
 
     try {
       if (candidate.isNewFile) {
@@ -320,10 +334,18 @@ export async function pushSync(
     }
   }
 
+  // Second pass: pages created in this run were not in the mapping while the
+  // first pages were converted, so links to them became search links.
+  // Re-render the pushed pages whose links now resolve.
+  if (candidates.some((c) => c.isNewFile || !c.entry)) {
+    setStatus(t('status.relinking'));
+    await relinkPushedPages(app, client, mapping, settings, candidates, conversionContext, result);
+  }
+
   await saveMapping(app.vault, mapping);
 
   const summary = formatSyncSummary(result);
-  new Notice(`BookBridge: Push complete — ${summary}`);
+  new Notice(`BookBridge: ${t('notice.pushComplete', { summary })}`);
 
   return result;
 }
@@ -374,21 +396,25 @@ async function pushNewPage(
   const placeholderHtml = markdownToHtml(cleanContent, context);
   debug(`Push creating page "${file.basename}" with placeholder HTML`);
 
+  const localTags = readLocalTags(app, file);
   const newPage = await client.createPage({
     book_id: bookId,
     chapter_id: chapterId,
     name: file.basename,
     html: placeholderHtml,
+    ...(localTags.length > 0 ? { tags: mergeTagsForPush(localTags, []) } : {}),
   });
 
   // Step 2: Upload local images now that we have the page ID
   const assetToUrl = await uploadLocalImages(app, client, cleanContent, newPage.id, settings);
+  const embedToUrl = await uploadEmbeddedImages(app, client, cleanContent, file, newPage.id);
 
   // Step 3: If images were uploaded, update the page with final HTML containing BookStack URLs
-  if (assetToUrl.size > 0) {
+  if (assetToUrl.size > 0 || embedToUrl.size > 0) {
     const pushContext: ReverseConversionContext = {
       ...context,
       assetToUrl: new Map([...context.assetToUrl, ...assetToUrl]),
+      embedToUrl,
     };
     const finalHtml = markdownToHtml(cleanContent, pushContext);
     debug(`Push updating page "${file.basename}" with ${assetToUrl.size} uploaded image(s)`);
@@ -438,17 +464,33 @@ async function pushPage(
 
   // Upload local images and build asset-to-URL map
   const assetToUrl = await uploadLocalImages(app, client, cleanContent, frontmatter.bookstack_id, settings);
+  const embedToUrl = await uploadEmbeddedImages(app, client, cleanContent, file, frontmatter.bookstack_id);
   const pushContext: ReverseConversionContext = {
     ...context,
     assetToUrl: new Map([...context.assetToUrl, ...assetToUrl]),
+    embedToUrl,
   };
   const html = markdownToHtml(cleanContent, pushContext);
+  const localTags = readLocalTags(app, file);
 
   if (existingEntry) {
+    // Keep tags with a value set in BookStack; Obsidian tags replace the value-less ones
+    let tags: { name: string; value: string }[] | undefined;
+    if (localTags.length > 0) {
+      let remoteTags: { name: string; value: string }[] = [];
+      try {
+        remoteTags = (await client.getPage(frontmatter.bookstack_id)).tags ?? [];
+      } catch {
+        // Page tags could not be read: send only the local ones
+      }
+      tags = mergeTagsForPush(localTags, remoteTags);
+    }
+
     // Update existing page
     const updatedPage = await client.updatePage(frontmatter.bookstack_id, {
       name: file.basename,
       html,
+      ...(tags ? { tags } : {}),
     });
 
     // Update frontmatter with new timestamp
@@ -473,6 +515,7 @@ async function pushPage(
       chapter_id: frontmatter.bookstack_chapter_id,
       name: file.basename,
       html,
+      ...(localTags.length > 0 ? { tags: mergeTagsForPush(localTags, []) } : {}),
     });
 
     // Update frontmatter
@@ -581,22 +624,185 @@ async function uploadLocalImages(
   return assetToUrl;
 }
 
+async function relinkPushedPages(
+  app: App,
+  client: BookStackClient,
+  mapping: MappingData,
+  settings: BookBridgeSettings,
+  candidates: PushCandidateEntry[],
+  firstContext: ReverseConversionContext,
+  result: SyncResult,
+): Promise<void> {
+  const finalContext = buildConversionContext(app, mapping, settings);
+
+  for (const candidate of candidates) {
+    const content = stripNavLine(candidate.content);
+    if (!content.includes('[[')) continue;
+
+    const entry = findEntryByPath(mapping, candidate.file.path);
+    if (!entry) continue; // push of this file failed
+
+    // Cheap check without images: did any link resolve differently?
+    const before = markdownToHtml(content, { ...firstContext, embedToUrl: new Map() });
+    const after = markdownToHtml(content, { ...finalContext, embedToUrl: new Map() });
+    if (before === after) continue;
+
+    try {
+      const assetToUrl = await uploadLocalImages(app, client, content, entry.bookstackId, settings);
+      const embedToUrl = await uploadEmbeddedImages(app, client, content, candidate.file, entry.bookstackId);
+      const html = markdownToHtml(content, {
+        ...finalContext,
+        assetToUrl: new Map([...finalContext.assetToUrl, ...assetToUrl]),
+        embedToUrl,
+      });
+      const updated = await client.updatePage(entry.bookstackId, { html });
+      debug(`Relinked "${candidate.file.basename}"`);
+
+      entry.bookstackUpdatedAt = updated.updated_at;
+      upsertEntry(mapping, entry);
+      await setFrontmatter(app, candidate.file, {
+        bookstack_id: entry.bookstackId,
+        bookstack_type: 'page',
+        bookstack_updated_at: updated.updated_at,
+        bookstack_book_id: entry.bookstackBookId,
+        bookstack_chapter_id: entry.bookstackChapterId ?? undefined,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result.errors.push({
+        pageId: entry.bookstackId,
+        pageName: candidate.file.basename,
+        error: `Relink failed: ${message}`,
+      });
+    }
+  }
+}
+
+/**
+ * Upload the images referenced by Obsidian embeds (`![[00001.png|250]]`).
+ * Each target is resolved like Obsidian does (shortest path, relative to the
+ * note), so images can live anywhere in the vault.
+ * Returns a map of embed target (as written) → BookStack image URL.
+ */
+async function uploadEmbeddedImages(
+  app: App,
+  client: BookStackClient,
+  markdown: string,
+  sourceFile: TFile,
+  pageId: number,
+): Promise<Map<string, string>> {
+  const embedToUrl = new Map<string, string>();
+  const targets = new Set<string>();
+  const embedRegex = /!\[\[([^\]]+)\]\]/g;
+  let match;
+  while ((match = embedRegex.exec(markdown)) !== null) {
+    const { target } = splitWikilinkInner(match[1]);
+    if (isImageTarget(target)) targets.add(target);
+  }
+  if (targets.size === 0) return embedToUrl;
+
+  const existingByName = await fetchExistingImages(client, pageId);
+
+  for (const target of targets) {
+    const resolved = app.metadataCache.getFirstLinkpathDest(target, sourceFile.path);
+    if (!resolved) {
+      warn(`Embedded image not found in vault: ${target}`);
+      continue;
+    }
+    try {
+      const url = await uploadVaultImage(app, client, resolved.path, pageId, existingByName);
+      if (url) embedToUrl.set(target, url);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`BookBridge: Failed to upload embedded image "${target}": ${msg}`);
+    }
+  }
+
+  return embedToUrl;
+}
+
+async function fetchExistingImages(
+  client: BookStackClient,
+  pageId: number,
+): Promise<Map<string, BookStackImage>> {
+  const existingByName = new Map<string, BookStackImage>();
+  try {
+    const response = await client.getImagesForPage(pageId);
+    for (const img of response.data) {
+      existingByName.set(img.name.toLowerCase(), img);
+    }
+  } catch {
+    // If we can't fetch existing images, just upload everything
+  }
+  return existingByName;
+}
+
+/** Upload one vault file to the page's gallery, reusing an existing image with the same name. */
+async function uploadVaultImage(
+  app: App,
+  client: BookStackClient,
+  vaultPath: string,
+  pageId: number,
+  existingByName: Map<string, BookStackImage>,
+): Promise<string | null> {
+  const normalizedPath = normalizePath(vaultPath);
+  if (!(await app.vault.adapter.exists(normalizedPath))) {
+    warn(`Image file not found: ${vaultPath}`);
+    return null;
+  }
+  const filename = normalizedPath.split('/').pop() ?? 'image.png';
+  const existing = existingByName.get(filename.toLowerCase());
+  if (existing) {
+    debug(`Image already exists, skipping upload: ${filename}`);
+    return existing.url;
+  }
+  const imageData = await app.vault.adapter.readBinary(normalizedPath);
+  debug(`Uploading image ${filename} to page ${pageId}`);
+  const uploaded = await client.uploadImage(pageId, filename, imageData);
+  existingByName.set(filename.toLowerCase(), uploaded);
+  return uploaded.url;
+}
+
+/** Obsidian tags of a note (frontmatter `tags`), without `#`. */
+function readLocalTags(app: App, file: TFile): string[] {
+  const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+  return normalizeObsidianTags(fm?.tags ?? fm?.tag);
+}
+
 function buildConversionContext(
+  app: App,
   mapping: MappingData,
   settings: BookBridgeSettings,
 ): ReverseConversionContext {
   const titleToPath = new Map<string, string>();
   const assetToUrl = new Map<string, string>();
+  const aliasToPath = new Map<string, string>();
 
   for (const entry of mapping.entries) {
     if (entry.bookstackType === 'page') {
       const parts = entry.vaultPath.split('/');
       const filename = parts[parts.length - 1];
       const title = filename.replace(/\.md$/, '');
-      // We'd need the slug from BookStack to build the URL properly.
-      // For now, use the ID-based path
-      titleToPath.set(title, `/link/${entry.bookstackId}`);
+      // ID-based path: pull turns /link/<id> back into [[Title]]
+      const path = `/link/${entry.bookstackId}`;
+      titleToPath.set(title, path);
+
+      // Frontmatter aliases resolve too, like in Obsidian ([[S3]] → "Bucket S3")
+      const file = app.vault.getAbstractFileByPath(entry.vaultPath);
+      if (file instanceof TFile) {
+        const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+        const aliases = fm?.aliases ?? fm?.alias;
+        const list: unknown[] = Array.isArray(aliases) ? aliases : aliases ? [aliases] : [];
+        for (const alias of list) {
+          if (typeof alias === 'string' && alias.trim()) aliasToPath.set(alias.trim(), path);
+        }
+      }
     }
+  }
+
+  // Note titles win over aliases
+  for (const [alias, path] of aliasToPath) {
+    if (!titleToPath.has(alias)) titleToPath.set(alias, path);
   }
 
   return {

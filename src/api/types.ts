@@ -74,6 +74,14 @@ export interface BookStackPage {
   created_by: number;
   updated_by: number;
   owned_by: number;
+  /** Present on single-page responses (GET /api/pages/{id}) */
+  tags?: BookStackTag[];
+}
+
+export interface BookStackTag {
+  name: string;
+  value: string;
+  order?: number;
 }
 
 export interface BookStackImage {

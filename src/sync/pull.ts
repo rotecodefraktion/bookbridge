@@ -1,7 +1,7 @@
 import { App, Notice, TFile, TFolder, normalizePath } from 'obsidian';
 import { BookStackClient } from '../api/client';
 import { BookStackBook } from '../api/types';
-import { htmlToMarkdown, ConversionContext } from '../convert/html-to-md';
+import { htmlToMarkdown, ConversionContext, pageIdKey } from '../convert/html-to-md';
 import { downloadImages, downloadAttachments, rewriteAssetUrls } from '../convert/assets';
 import {
   MappingData,
@@ -11,7 +11,12 @@ import {
   loadMapping,
   saveMapping,
 } from '../models/mapping';
-import { setFrontmatter, stripFrontmatter } from '../models/frontmatter';
+import {
+  setFrontmatter,
+  stripFrontmatter,
+  extractFrontmatterBlock,
+  obsidianTagsFromRemote,
+} from '../models/frontmatter';
 import { sanitizeFileName } from '../utils/sanitize';
 import { buildPagePath } from '../utils/paths';
 import {
@@ -23,6 +28,7 @@ import {
 } from './engine';
 import { BookBridgeSettings } from '../settings';
 import { log, debug } from '../utils/logger';
+import { t } from '../i18n';
 
 interface PageInfo {
   id: number;
@@ -67,7 +73,7 @@ export async function pullSync(
 ): Promise<SyncResult> {
   const result = createEmptySyncResult();
 
-  setStatus('Loading books...');
+  setStatus(t('status.loadingBooks'));
   const books = await client.getAllBooks();
 
   // Filter by selection
@@ -76,12 +82,12 @@ export async function pullSync(
     : books.filter((b) => isBookSelected(b.id, settings.selectedBookIds));
 
   if (selectedBooks.length === 0) {
-    new Notice('BookBridge: No books to pull');
+    new Notice(`BookBridge: ${t('notice.noBooksToPull')}`);
     return result;
   }
 
   // Collect all pages from selected books
-  setStatus('Loading book contents...');
+  setStatus(t('status.loadingBookContents'));
   const { pages, books: bookStructure } = await collectPages(client, selectedBooks);
 
   const mapping = await loadMapping(app.vault);
@@ -104,7 +110,7 @@ export async function pullSync(
 
   for (const page of pages) {
     processed++;
-    setStatus(`Pulling ${processed}/${total}: ${page.name}`);
+    setStatus(t('status.pullingPage', { current: processed, total, name: page.name }));
 
     try {
       await pullPage(app, client, settings, mapping, conversionContext, page, result);
@@ -116,15 +122,15 @@ export async function pullSync(
 
   await saveMapping(app.vault, mapping);
 
-  setStatus('Generating index files...');
+  setStatus(t('status.generatingIndex'));
   await generateIndexFiles(app, settings, pages, bookStructure);
 
-  setStatus('Injecting navigation...');
+  setStatus(t('status.injectingNavigation'));
   await injectNavigation(app, settings, pages, bookStructure);
 
   const summary = formatSyncSummary(result);
   log(`Pull complete — ${result.pulled} pulled, ${result.skipped} skipped, ${result.errors.length} errors`);
-  new Notice(`BookBridge: Pull complete — ${summary}`);
+  new Notice(`BookBridge: ${t('notice.pullComplete', { summary })}`);
 
   return result;
 }
@@ -270,15 +276,28 @@ async function pullPage(
   const folderPath = vaultPath.substring(0, vaultPath.lastIndexOf('/'));
   await ensureFolder(app, folderPath);
 
+  // Keep the note's own frontmatter (aliases, tags, cssclasses, …): the body
+  // comes from BookStack, the metadata Obsidian relies on stays local.
+  const existingFile = app.vault.getAbstractFileByPath(normalizePath(vaultPath));
+  let preservedFrontmatter = '';
+  if (existingFile && existingFile instanceof TFile) {
+    preservedFrontmatter = extractFrontmatterBlock(await app.vault.read(existingFile));
+  }
+
   // Create or update file
-  const file = await createOrModify(app, vaultPath, markdown);
-  await setFrontmatter(app, file, {
-    bookstack_id: page.id,
-    bookstack_type: 'page',
-    bookstack_updated_at: fullPage.updated_at,
-    bookstack_book_id: page.bookId,
-    bookstack_chapter_id: page.chapterId ?? undefined,
-  });
+  const file = await createOrModify(app, vaultPath, preservedFrontmatter + markdown);
+  await setFrontmatter(
+    app,
+    file,
+    {
+      bookstack_id: page.id,
+      bookstack_type: 'page',
+      bookstack_updated_at: fullPage.updated_at,
+      bookstack_book_id: page.bookId,
+      bookstack_chapter_id: page.chapterId ?? undefined,
+    },
+    obsidianTagsFromRemote(fullPage.tags),
+  );
 
   // Re-compute hash after frontmatter processing to match what bidirectional sync will compute
   const finalContent = await app.vault.read(file);
@@ -307,20 +326,22 @@ function buildSlugToTitle(
 ): Map<string, string> {
   const map = new Map<string, string>();
 
-  // From current page list
-  for (const page of pages) {
-    map.set(page.slug, page.name);
-  }
-
   // Also include entries from mapping that may not be in current pull scope
+  // (ID keys resolve the `/link/<id>` URLs written by push)
   for (const entry of mapping.entries) {
     if (entry.bookstackType === 'page') {
       const parts = entry.vaultPath.split('/');
       const filename = parts[parts.length - 1];
       const title = filename.replace(/\.md$/, '');
-      // We store the ID as key for mapping-based lookups
-      map.set(String(entry.bookstackId), title);
+      map.set(pageIdKey(entry.bookstackId), title);
     }
+  }
+
+  // From current page list (wins over stale mapping entries)
+  for (const page of pages) {
+    const title = sanitizeFileName(page.name);
+    map.set(page.slug, title);
+    map.set(pageIdKey(page.id), title);
   }
 
   return map;

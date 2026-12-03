@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from 'obsidian';
+import { t } from '../i18n';
 
 export type DeleteAction = 'delete' | 'unlink' | 'skip';
 
@@ -48,7 +49,7 @@ class DeleteConfirmModal extends Modal {
     contentEl.empty();
     contentEl.addClass('bookbridge-delete-modal');
 
-    contentEl.createEl('h2', { text: 'Delete Synchronization' });
+    contentEl.createEl('h2', { text: t('delete.title') });
 
     const localDeleted = this.candidates.filter(
       (c) => c.direction === 'local_deleted',
@@ -58,32 +59,32 @@ class DeleteConfirmModal extends Modal {
     );
 
     if (localDeleted.length > 0) {
-      contentEl.createEl('h3', { text: 'Locally Deleted' });
+      contentEl.createEl('h3', { text: t('delete.localHeading') });
       contentEl.createEl('p', {
-        text: 'These files were deleted from Obsidian. Delete from BookStack too?',
+        text: t('delete.localDesc'),
         cls: 'bookbridge-delete-desc',
       });
       this.renderCandidateList(contentEl, localDeleted);
     }
 
     if (remoteDeleted.length > 0) {
-      contentEl.createEl('h3', { text: 'Remotely Deleted' });
+      contentEl.createEl('h3', { text: t('delete.remoteHeading') });
       contentEl.createEl('p', {
-        text: 'These pages were deleted from BookStack. Remove local files?',
+        text: t('delete.remoteDesc'),
         cls: 'bookbridge-delete-desc',
       });
       this.renderCandidateList(contentEl, remoteDeleted);
     }
 
     contentEl.createEl('p', {
-      text: '⚠ This action cannot be undone.',
+      text: t('delete.warning'),
       cls: 'bookbridge-delete-warning',
     });
 
     new Setting(contentEl)
       .addButton((btn) =>
         btn
-          .setButtonText('Apply')
+          .setButtonText(t('common.apply'))
           .setCta()
           .onClick(() => {
             this.close();
@@ -91,7 +92,7 @@ class DeleteConfirmModal extends Modal {
           }),
       )
       .addButton((btn) =>
-        btn.setButtonText('Cancel').onClick(() => {
+        btn.setButtonText(t('common.cancel')).onClick(() => {
           this.close();
           this.resolve(
             this.candidates.map((c) => ({
@@ -117,10 +118,10 @@ class DeleteConfirmModal extends Modal {
       });
 
       const select = row.createEl('select');
-      select.createEl('option', { text: 'Skip', value: 'skip' });
-      select.createEl('option', { text: 'Delete', value: 'delete' });
+      select.createEl('option', { text: t('common.skip'), value: 'skip' });
+      select.createEl('option', { text: t('delete.delete'), value: 'delete' });
       select.createEl('option', {
-        text: 'Keep (unlink)',
+        text: t('delete.unlink'),
         value: 'unlink',
       });
 

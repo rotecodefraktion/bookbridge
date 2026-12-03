@@ -8,6 +8,7 @@ import {
   BookStackImage,
   BookStackAttachment,
   BookStackAttachmentDetail,
+  BookStackTag,
 } from './types';
 
 const MAX_REQUESTS_PER_SECOND = 10;
@@ -202,13 +203,14 @@ export class BookStackClient {
     chapter_id?: number;
     name: string;
     html: string;
+    tags?: BookStackTag[];
   }): Promise<BookStackPage> {
     return this.request<BookStackPage>('pages', 'POST', data);
   }
 
   async updatePage(
     id: number,
-    data: { name?: string; html?: string },
+    data: { name?: string; html?: string; tags?: BookStackTag[] },
   ): Promise<BookStackPage> {
     return this.request<BookStackPage>(`pages/${id}`, 'PUT', data);
   }

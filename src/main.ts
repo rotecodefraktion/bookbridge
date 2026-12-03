@@ -7,6 +7,7 @@ import { pushSync } from './sync/push';
 import { bidirectionalSync } from './sync/bidirectional';
 import { showHttpWarningModal } from './ui/http-warning-modal';
 import { setDebugMode } from './utils/logger';
+import { setLanguage, t } from './i18n';
 
 class BookSuggestModal extends SuggestModal<BookStackBook> {
   private books: BookStackBook[];
@@ -31,7 +32,7 @@ class BookSuggestModal extends SuggestModal<BookStackBook> {
 
   renderSuggestion(book: BookStackBook, el: HTMLElement): void {
     el.createEl('div', { text: book.name });
-    el.createEl('small', { text: book.description || 'No description' });
+    el.createEl('small', { text: book.description || t('bookPicker.noDescription') });
   }
 
   onChooseSuggestion(book: BookStackBook): void {
@@ -44,23 +45,30 @@ export default class BookBridgePlugin extends Plugin {
   private statusBarEl: HTMLElement | null = null;
   private autoSyncInterval: number | null = null;
   private isSyncing = false;
+  /** Insecure-connection dialog currently open, shared so only one is ever shown. */
+  private httpWarningPending: Promise<boolean> | null = null;
+  /** HTTP base URL the user accepted ("Connect anyway") during this session. */
+  private httpAcceptedUrl: string | null = null;
+  /** HTTP base URL the user rejected during this session (auto sync stops asking). */
+  private httpDeclinedUrl: string | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
     setDebugMode(this.settings.debug);
+    setLanguage(this.settings.language);
 
     this.addSettingTab(new BookBridgeSettingTab(this.app, this));
 
     this.statusBarEl = this.addStatusBarItem();
-    this.setStatus('Ready');
+    this.setStatus(t('status.ready'));
 
-    this.addRibbonIcon('book-open', 'BookBridge Sync', async () => {
+    this.addRibbonIcon('book-open', t('ribbon.sync'), async () => {
       await this.sync();
     });
 
     this.addCommand({
       id: 'bookbridge-sync',
-      name: 'Sync with BookStack',
+      name: t('command.sync'),
       callback: async () => {
         await this.sync();
       },
@@ -68,7 +76,7 @@ export default class BookBridgePlugin extends Plugin {
 
     this.addCommand({
       id: 'bookbridge-pull',
-      name: 'Pull from BookStack',
+      name: t('command.pull'),
       callback: async () => {
         await this.pull();
       },
@@ -76,7 +84,7 @@ export default class BookBridgePlugin extends Plugin {
 
     this.addCommand({
       id: 'bookbridge-pull-book',
-      name: 'Pull Book...',
+      name: t('command.pullBook'),
       callback: async () => {
         await this.pullSingleBook();
       },
@@ -84,7 +92,7 @@ export default class BookBridgePlugin extends Plugin {
 
     this.addCommand({
       id: 'bookbridge-push',
-      name: 'Push to BookStack',
+      name: t('command.push'),
       callback: async () => {
         await this.push();
       },
@@ -92,7 +100,7 @@ export default class BookBridgePlugin extends Plugin {
 
     this.addCommand({
       id: 'bookbridge-push-book',
-      name: 'Push Book...',
+      name: t('command.pushBook'),
       callback: async () => {
         await this.pushSingleBook();
       },
@@ -100,7 +108,7 @@ export default class BookBridgePlugin extends Plugin {
 
     this.addCommand({
       id: 'bookbridge-sync-book',
-      name: 'Sync Book...',
+      name: t('command.syncBook'),
       callback: async () => {
         await this.syncSingleBook();
       },
@@ -120,6 +128,7 @@ export default class BookBridgePlugin extends Plugin {
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     setDebugMode(this.settings.debug);
+    setLanguage(this.settings.language);
   }
 
   setStatus(text: string): void {
@@ -128,23 +137,55 @@ export default class BookBridgePlugin extends Plugin {
     }
   }
 
-  async createClient(): Promise<BookStackClient | null> {
+  /**
+   * @param auto true when called by auto sync: after the user declined the
+   *   insecure-connection dialog, auto sync skips silently instead of asking
+   *   again on every interval.
+   */
+  async createClient(auto = false): Promise<BookStackClient | null> {
     const { baseUrl, tokenId, tokenSecret } = this.settings;
     if (!baseUrl || !tokenId || !tokenSecret) {
-      new Notice('BookBridge: Please configure connection in settings');
+      new Notice(`BookBridge: ${t('notice.configureConnection')}`);
       return null;
     }
 
     // Security: warn about HTTP connections (except localhost)
     if (baseUrl.startsWith('http://') && !this.isLocalUrl(baseUrl)) {
-      const confirmed = await showHttpWarningModal(this.app);
-      if (!confirmed) {
-        new Notice('BookBridge: Connection cancelled — use HTTPS for secure connections');
-        return null;
-      }
+      const confirmed = await this.confirmInsecureUrl(baseUrl, auto);
+      if (!confirmed) return null;
     }
 
     return new BookStackClient(baseUrl, tokenId, tokenSecret);
+  }
+
+  /**
+   * Ask once before using an HTTP URL. The answer is remembered for the
+   * session, and callers arriving while the dialog is open (e.g. auto sync
+   * ticks while Obsidian is idle) wait for that dialog instead of opening
+   * another one. Disabled by the `warnInsecureHttp` setting.
+   */
+  private async confirmInsecureUrl(baseUrl: string, auto: boolean): Promise<boolean> {
+    if (!this.settings.warnInsecureHttp) return true;
+    if (this.httpAcceptedUrl === baseUrl) return true;
+    if (auto && this.httpDeclinedUrl === baseUrl) return false;
+
+    // Join a dialog that is already open: no second dialog, no second notice
+    if (this.httpWarningPending) return this.httpWarningPending;
+
+    this.httpWarningPending = showHttpWarningModal(this.app);
+    try {
+      const confirmed = await this.httpWarningPending;
+      if (confirmed) {
+        this.httpAcceptedUrl = baseUrl;
+        this.httpDeclinedUrl = null;
+      } else {
+        this.httpDeclinedUrl = baseUrl;
+        new Notice(`BookBridge: ${t('notice.connectionCancelledHttp')}`);
+      }
+      return confirmed;
+    } finally {
+      this.httpWarningPending = null;
+    }
   }
 
   private isLocalUrl(url: string): boolean {
@@ -162,7 +203,7 @@ export default class BookBridgePlugin extends Plugin {
     if (this.settings.autoSync && this.settings.autoSyncInterval > 0) {
       const intervalMs = this.settings.autoSyncInterval * 60 * 1000;
       this.autoSyncInterval = window.setInterval(async () => {
-        await this.sync();
+        await this.sync(true);
       }, intervalMs);
       this.registerInterval(this.autoSyncInterval);
     }
@@ -189,17 +230,19 @@ export default class BookBridgePlugin extends Plugin {
     }
   }
 
-  async sync(): Promise<void> {
+  /** @param auto true when started by the auto sync timer */
+  async sync(auto = false): Promise<void> {
     if (this.isSyncing) {
-      new Notice('BookBridge: Sync already in progress');
+      // Auto sync ticks while a sync is running are skipped silently
+      if (!auto) new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
       return;
     }
 
-    const client = await this.createClient();
+    const client = await this.createClient(auto);
     if (!client) return;
 
     this.isSyncing = true;
-    this.setStatus('Syncing...');
+    this.setStatus(t('status.syncing'));
 
     try {
       await bidirectionalSync(
@@ -212,13 +255,13 @@ export default class BookBridgePlugin extends Plugin {
       this.handleSyncError(error);
     } finally {
       this.isSyncing = false;
-      this.setStatus('Ready');
+      this.setStatus(t('status.ready'));
     }
   }
 
   async pull(): Promise<void> {
     if (this.isSyncing) {
-      new Notice('BookBridge: Sync already in progress');
+      new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
       return;
     }
 
@@ -226,7 +269,7 @@ export default class BookBridgePlugin extends Plugin {
     if (!client) return;
 
     this.isSyncing = true;
-    this.setStatus('Pulling...');
+    this.setStatus(t('status.pulling'));
 
     try {
       await pullSync(
@@ -239,14 +282,14 @@ export default class BookBridgePlugin extends Plugin {
       this.handleSyncError(error);
     } finally {
       this.isSyncing = false;
-      this.setStatus('Ready');
+      this.setStatus(t('status.ready'));
     }
   }
 
   private async pullSingleBook(): Promise<void> {
     await this.showBookSelector(async (book) => {
       if (this.isSyncing) {
-        new Notice('BookBridge: Sync already in progress');
+        new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
         return;
       }
 
@@ -254,7 +297,7 @@ export default class BookBridgePlugin extends Plugin {
       if (!client) return;
 
       this.isSyncing = true;
-      this.setStatus(`Pulling ${book.name}...`);
+      this.setStatus(t('status.pullingBook', { book: book.name }));
 
       try {
         await pullSync(
@@ -268,14 +311,14 @@ export default class BookBridgePlugin extends Plugin {
         this.handleSyncError(error);
       } finally {
         this.isSyncing = false;
-        this.setStatus('Ready');
+        this.setStatus(t('status.ready'));
       }
     });
   }
 
   async push(): Promise<void> {
     if (this.isSyncing) {
-      new Notice('BookBridge: Sync already in progress');
+      new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
       return;
     }
 
@@ -283,7 +326,7 @@ export default class BookBridgePlugin extends Plugin {
     if (!client) return;
 
     this.isSyncing = true;
-    this.setStatus('Pushing...');
+    this.setStatus(t('status.pushing'));
 
     try {
       await pushSync(
@@ -296,14 +339,14 @@ export default class BookBridgePlugin extends Plugin {
       this.handleSyncError(error);
     } finally {
       this.isSyncing = false;
-      this.setStatus('Ready');
+      this.setStatus(t('status.ready'));
     }
   }
 
   private async pushSingleBook(): Promise<void> {
     await this.showBookSelector(async (book) => {
       if (this.isSyncing) {
-        new Notice('BookBridge: Sync already in progress');
+        new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
         return;
       }
 
@@ -311,7 +354,7 @@ export default class BookBridgePlugin extends Plugin {
       if (!client) return;
 
       this.isSyncing = true;
-      this.setStatus(`Pushing ${book.name}...`);
+      this.setStatus(t('status.pushingBook', { book: book.name }));
 
       try {
         await pushSync(
@@ -325,7 +368,7 @@ export default class BookBridgePlugin extends Plugin {
         this.handleSyncError(error);
       } finally {
         this.isSyncing = false;
-        this.setStatus('Ready');
+        this.setStatus(t('status.ready'));
       }
     });
   }
@@ -333,7 +376,7 @@ export default class BookBridgePlugin extends Plugin {
   private async syncSingleBook(): Promise<void> {
     await this.showBookSelector(async (book) => {
       if (this.isSyncing) {
-        new Notice('BookBridge: Sync already in progress');
+        new Notice(`BookBridge: ${t('notice.syncInProgress')}`);
         return;
       }
 
@@ -341,7 +384,7 @@ export default class BookBridgePlugin extends Plugin {
       if (!client) return;
 
       this.isSyncing = true;
-      this.setStatus(`Syncing ${book.name}...`);
+      this.setStatus(t('status.syncingBook', { book: book.name }));
 
       try {
         await bidirectionalSync(
@@ -355,18 +398,18 @@ export default class BookBridgePlugin extends Plugin {
         this.handleSyncError(error);
       } finally {
         this.isSyncing = false;
-        this.setStatus('Ready');
+        this.setStatus(t('status.ready'));
       }
     });
   }
 
   private handleSyncError(error: unknown): void {
     if (error instanceof BookStackAuthError) {
-      new Notice('BookBridge: Authentication failed. Check your API token in settings.');
+      new Notice(`BookBridge: ${t('notice.authFailed')}`);
       this.clearAutoSync();
     } else {
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(`BookBridge: Sync failed — ${message}`);
+      new Notice(`BookBridge: ${t('notice.syncFailed', { message })}`);
     }
   }
 }

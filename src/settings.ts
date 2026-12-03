@@ -2,6 +2,7 @@ import { App, Notice, PluginSettingTab, Setting } from 'obsidian';
 import type BookBridgePlugin from './main';
 import { BookStackClient } from './api/client';
 import { BookStackBook } from './api/types';
+import { LOCALE_NAMES, LanguageSetting, SUPPORTED_LOCALES, detectLocale, t } from './i18n';
 
 export type SyncMode = 'pull' | 'push' | 'bidirectional';
 export type ConflictStrategy = 'ask' | 'local' | 'remote';
@@ -19,6 +20,10 @@ export interface BookBridgeSettings {
   autoSyncInterval: number;
   selectedBookIds: number[];
   debug: boolean;
+  /** UI language: a supported locale, or `auto` to follow Obsidian / the OS */
+  language: LanguageSetting;
+  /** Ask for confirmation before connecting to a non-local `http://` URL */
+  warnInsecureHttp: boolean;
 }
 
 export const DEFAULT_SETTINGS: BookBridgeSettings = {
@@ -34,6 +39,8 @@ export const DEFAULT_SETTINGS: BookBridgeSettings = {
   autoSyncInterval: 30,
   selectedBookIds: [],
   debug: false,
+  language: 'auto',
+  warnInsecureHttp: true,
 };
 
 export class BookBridgeSettingTab extends PluginSettingTab {
@@ -49,14 +56,34 @@ export class BookBridgeSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'BookBridge Settings' });
+    containerEl.createEl('h2', { text: t('settings.title') });
+
+    // --- Language ---
+    new Setting(containerEl)
+      .setName(t('settings.language.name'))
+      .setDesc(t('settings.language.desc'))
+      .addDropdown((dropdown) => {
+        dropdown.addOption(
+          'auto',
+          t('settings.language.auto', { language: LOCALE_NAMES[detectLocale()] }),
+        );
+        for (const locale of SUPPORTED_LOCALES) {
+          dropdown.addOption(locale, LOCALE_NAMES[locale]);
+        }
+        dropdown.setValue(this.plugin.settings.language).onChange(async (value) => {
+          this.plugin.settings.language = value as LanguageSetting;
+          await this.plugin.saveSettings();
+          // Re-render so the settings tab switches language immediately
+          this.display();
+        });
+      });
 
     // --- Connection ---
-    containerEl.createEl('h3', { text: 'Connection' });
+    containerEl.createEl('h3', { text: t('settings.connection.heading') });
 
     new Setting(containerEl)
-      .setName('BookStack URL')
-      .setDesc('Base URL of your BookStack instance (e.g. https://books.example.com)')
+      .setName(t('settings.url.name'))
+      .setDesc(t('settings.url.desc'))
       .addText((text) =>
         text
           .setPlaceholder('https://books.example.com')
@@ -68,12 +95,22 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('API Token ID')
-      .setDesc('Your BookStack API Token ID')
+      .setName(t('settings.warnHttp.name'))
+      .setDesc(t('settings.warnHttp.desc'))
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.warnInsecureHttp).onChange(async (value) => {
+          this.plugin.settings.warnInsecureHttp = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(containerEl)
+      .setName(t('settings.tokenId.name'))
+      .setDesc(t('settings.tokenId.desc'))
       .addText((text) => {
         text.inputEl.type = 'password';
         text
-          .setPlaceholder('Token ID')
+          .setPlaceholder(t('settings.tokenId.placeholder'))
           .setValue(this.plugin.settings.tokenId)
           .onChange(async (value) => {
             this.plugin.settings.tokenId = value.trim();
@@ -82,12 +119,12 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('API Token Secret')
-      .setDesc('Your BookStack API Token Secret')
+      .setName(t('settings.tokenSecret.name'))
+      .setDesc(t('settings.tokenSecret.desc'))
       .addText((text) => {
         text.inputEl.type = 'password';
         text
-          .setPlaceholder('Token Secret')
+          .setPlaceholder(t('settings.tokenSecret.placeholder'))
           .setValue(this.plugin.settings.tokenSecret)
           .onChange(async (value) => {
             this.plugin.settings.tokenSecret = value.trim();
@@ -96,20 +133,20 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('Test Connection')
-      .setDesc('Verify your BookStack connection')
+      .setName(t('settings.testConnection.name'))
+      .setDesc(t('settings.testConnection.desc'))
       .addButton((button) =>
-        button.setButtonText('Test').onClick(async () => {
+        button.setButtonText(t('settings.testConnection.button')).onClick(async () => {
           await this.testConnection();
         }),
       );
 
     // --- Sync Settings ---
-    containerEl.createEl('h3', { text: 'Sync' });
+    containerEl.createEl('h3', { text: t('settings.sync.heading') });
 
     new Setting(containerEl)
-      .setName('Sync Folder')
-      .setDesc('Vault folder for synced BookStack content')
+      .setName(t('settings.syncFolder.name'))
+      .setDesc(t('settings.syncFolder.desc'))
       .addText((text) =>
         text
           .setPlaceholder('BookStack')
@@ -121,13 +158,13 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Sync Mode')
-      .setDesc('Direction of synchronization')
+      .setName(t('settings.syncMode.name'))
+      .setDesc(t('settings.syncMode.desc'))
       .addDropdown((dropdown) =>
         dropdown
-          .addOption('bidirectional', 'Bidirectional')
-          .addOption('pull', 'Pull only (BookStack → Obsidian)')
-          .addOption('push', 'Push only (Obsidian → BookStack)')
+          .addOption('bidirectional', t('settings.syncMode.bidirectional'))
+          .addOption('pull', t('settings.syncMode.pull'))
+          .addOption('push', t('settings.syncMode.push'))
           .setValue(this.plugin.settings.syncMode)
           .onChange(async (value) => {
             this.plugin.settings.syncMode = value as SyncMode;
@@ -136,13 +173,13 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Conflict Strategy')
-      .setDesc('How to handle conflicts when both sides changed')
+      .setName(t('settings.conflict.name'))
+      .setDesc(t('settings.conflict.desc'))
       .addDropdown((dropdown) =>
         dropdown
-          .addOption('ask', 'Ask me (show diff)')
-          .addOption('local', 'Local wins (Obsidian)')
-          .addOption('remote', 'Remote wins (BookStack)')
+          .addOption('ask', t('settings.conflict.ask'))
+          .addOption('local', t('settings.conflict.local'))
+          .addOption('remote', t('settings.conflict.remote'))
           .setValue(this.plugin.settings.conflictStrategy)
           .onChange(async (value) => {
             this.plugin.settings.conflictStrategy = value as ConflictStrategy;
@@ -151,11 +188,11 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     // --- Assets ---
-    containerEl.createEl('h3', { text: 'Assets' });
+    containerEl.createEl('h3', { text: t('settings.assets.heading') });
 
     new Setting(containerEl)
-      .setName('Download Assets')
-      .setDesc('Download images and attachments locally')
+      .setName(t('settings.downloadAssets.name'))
+      .setDesc(t('settings.downloadAssets.desc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.downloadAssets)
@@ -166,8 +203,8 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Asset Folder')
-      .setDesc('Subfolder name for downloaded assets')
+      .setName(t('settings.assetFolder.name'))
+      .setDesc(t('settings.assetFolder.desc'))
       .addText((text) =>
         text
           .setPlaceholder('_assets')
@@ -179,11 +216,11 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     // --- Auto Sync ---
-    containerEl.createEl('h3', { text: 'Auto Sync' });
+    containerEl.createEl('h3', { text: t('settings.autoSync.heading') });
 
     new Setting(containerEl)
-      .setName('Enable Auto Sync')
-      .setDesc('Automatically sync at a regular interval')
+      .setName(t('settings.autoSync.name'))
+      .setDesc(t('settings.autoSync.desc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.autoSync)
@@ -195,8 +232,8 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Auto Sync Interval')
-      .setDesc('Interval in minutes between automatic syncs')
+      .setName(t('settings.autoSyncInterval.name'))
+      .setDesc(t('settings.autoSyncInterval.desc'))
       .addText((text) =>
         text
           .setPlaceholder('30')
@@ -212,11 +249,11 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     // --- Developer ---
-    containerEl.createEl('h3', { text: 'Developer' });
+    containerEl.createEl('h3', { text: t('settings.developer.heading') });
 
     new Setting(containerEl)
-      .setName('Debug Logging')
-      .setDesc('Enable verbose debug logging to the developer console')
+      .setName(t('settings.debug.name'))
+      .setDesc(t('settings.debug.desc'))
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.debug)
@@ -227,15 +264,13 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       );
 
     // --- Book Selection ---
-    containerEl.createEl('h3', { text: 'Book Selection' });
+    containerEl.createEl('h3', { text: t('settings.books.heading') });
 
     new Setting(containerEl)
-      .setName('Select Books to Sync')
-      .setDesc(
-        'Choose which books to sync. Leave empty to sync all books. Click "Load Books" after testing connection.',
-      )
+      .setName(t('settings.books.name'))
+      .setDesc(t('settings.books.desc'))
       .addButton((button) =>
-        button.setButtonText('Load Books').onClick(async () => {
+        button.setButtonText(t('settings.books.load')).onClick(async () => {
           await this.loadBookSelection();
         }),
       );
@@ -248,31 +283,33 @@ export class BookBridgeSettingTab extends PluginSettingTab {
     const { baseUrl, tokenId, tokenSecret } = this.plugin.settings;
 
     if (!baseUrl) {
-      new Notice('BookBridge: Please enter a BookStack URL');
+      new Notice(`BookBridge: ${t('notice.enterUrl')}`);
       return;
     }
 
     if (!baseUrl.startsWith('https://')) {
       if (baseUrl.startsWith('http://')) {
-        new Notice('BookBridge: Warning — using HTTP is insecure. HTTPS recommended.');
+        if (this.plugin.settings.warnInsecureHttp) {
+          new Notice(`BookBridge: ${t('notice.httpInsecure')}`);
+        }
       } else {
-        new Notice('BookBridge: URL must start with https://');
+        new Notice(`BookBridge: ${t('notice.urlMustBeHttps')}`);
         return;
       }
     }
 
     if (!tokenId || !tokenSecret) {
-      new Notice('BookBridge: Please enter API Token ID and Secret');
+      new Notice(`BookBridge: ${t('notice.enterToken')}`);
       return;
     }
 
     try {
       const client = new BookStackClient(baseUrl, tokenId, tokenSecret);
       await client.testConnection();
-      new Notice('BookBridge: Connection successful!');
+      new Notice(`BookBridge: ${t('notice.connectionSuccess')}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(`BookBridge: Connection failed — ${message}`);
+      new Notice(`BookBridge: ${t('notice.connectionFailed', { message })}`);
     }
   }
 
@@ -280,7 +317,7 @@ export class BookBridgeSettingTab extends PluginSettingTab {
     const { baseUrl, tokenId, tokenSecret } = this.plugin.settings;
 
     if (!baseUrl || !tokenId || !tokenSecret) {
-      new Notice('BookBridge: Configure connection first');
+      new Notice(`BookBridge: ${t('notice.configureFirst')}`);
       return;
     }
 
@@ -288,10 +325,10 @@ export class BookBridgeSettingTab extends PluginSettingTab {
       const client = new BookStackClient(baseUrl, tokenId, tokenSecret);
       const books = await client.getAllBooks();
       this.renderBookSelection(books);
-      new Notice(`BookBridge: Loaded ${books.length} books`);
+      new Notice(`BookBridge: ${t('notice.booksLoaded', { count: books.length })}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(`BookBridge: Failed to load books — ${message}`);
+      new Notice(`BookBridge: ${t('notice.booksLoadFailed', { message })}`);
     }
   }
 
@@ -301,7 +338,7 @@ export class BookBridgeSettingTab extends PluginSettingTab {
 
     if (books.length === 0) {
       this.bookListContainer.createEl('p', {
-        text: 'No books loaded. Click "Load Books" to fetch the list.',
+        text: t('settings.books.empty'),
         cls: 'bookbridge-book-list-empty',
       });
       return;
@@ -313,14 +350,14 @@ export class BookBridgeSettingTab extends PluginSettingTab {
     // Select All / Deselect All buttons
     const buttonRow = this.bookListContainer.createDiv('bookbridge-book-list-actions');
 
-    const selectAllBtn = buttonRow.createEl('button', { text: 'Select All' });
+    const selectAllBtn = buttonRow.createEl('button', { text: t('settings.books.selectAll') });
     selectAllBtn.addEventListener('click', async () => {
       this.plugin.settings.selectedBookIds = [];
       await this.plugin.saveSettings();
       this.renderBookSelection(books);
     });
 
-    const deselectAllBtn = buttonRow.createEl('button', { text: 'Deselect All' });
+    const deselectAllBtn = buttonRow.createEl('button', { text: t('settings.books.deselectAll') });
     deselectAllBtn.addEventListener('click', async () => {
       this.plugin.settings.selectedBookIds = [-1]; // sentinel: explicit empty selection
       await this.plugin.saveSettings();
@@ -330,7 +367,7 @@ export class BookBridgeSettingTab extends PluginSettingTab {
     // Info text
     if (allSelected) {
       this.bookListContainer.createEl('p', {
-        text: 'All books will be synced (none specifically selected).',
+        text: t('settings.books.allInfo'),
         cls: 'bookbridge-book-list-info',
       });
     }

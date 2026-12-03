@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from 'obsidian';
+import { t } from '../i18n';
 
 export type ConflictResolution = 'local' | 'remote' | 'skip';
 
@@ -50,23 +51,23 @@ class ConflictModal extends Modal {
     contentEl.empty();
     contentEl.addClass('bookbridge-conflict-modal');
 
-    contentEl.createEl('h2', { text: 'Sync Conflict' });
+    contentEl.createEl('h2', { text: t('conflict.title') });
     contentEl.createEl('p', {
-      text: `"${this.conflict.pageName}" was changed both locally and in BookStack.`,
+      text: t('conflict.changedBoth', { name: this.conflict.pageName }),
     });
 
     // Diff display
     const diffContainer = contentEl.createDiv('bookbridge-conflict-diff');
 
     const localPanel = diffContainer.createDiv('bookbridge-conflict-panel');
-    localPanel.createEl('h4', { text: 'Local (Obsidian)' });
+    localPanel.createEl('h4', { text: t('conflict.local') });
     const localPre = localPanel.createEl('pre');
     localPre.createEl('code', {
       text: truncateForDisplay(this.conflict.localContent),
     });
 
     const remotePanel = diffContainer.createDiv('bookbridge-conflict-panel');
-    remotePanel.createEl('h4', { text: 'Remote (BookStack)' });
+    remotePanel.createEl('h4', { text: t('conflict.remote') });
     const remotePre = remotePanel.createEl('pre');
     remotePre.createEl('code', {
       text: truncateForDisplay(this.conflict.remoteContent),
@@ -76,7 +77,7 @@ class ConflictModal extends Modal {
     new Setting(contentEl)
       .addButton((btn) =>
         btn
-          .setButtonText('Keep Local')
+          .setButtonText(t('conflict.keepLocal'))
           .setCta()
           .onClick(() => {
             this.resolved = true;
@@ -85,14 +86,14 @@ class ConflictModal extends Modal {
           }),
       )
       .addButton((btn) =>
-        btn.setButtonText('Keep Remote').onClick(() => {
+        btn.setButtonText(t('conflict.keepRemote')).onClick(() => {
           this.resolved = true;
           this.resolve('remote');
           this.close();
         }),
       )
       .addButton((btn) =>
-        btn.setButtonText('Skip').onClick(() => {
+        btn.setButtonText(t('common.skip')).onClick(() => {
           this.resolved = true;
           this.resolve('skip');
           this.close();
@@ -133,11 +134,11 @@ class BatchConflictModal extends Modal {
     contentEl.empty();
     contentEl.addClass('bookbridge-batch-conflict-modal');
 
-    contentEl.createEl('h2', { text: `${this.conflicts.length} Sync Conflicts` });
+    contentEl.createEl('h2', { text: t('conflict.batchTitle', { count: this.conflicts.length }) });
 
     // Bulk actions
     const bulkRow = contentEl.createDiv('bookbridge-batch-actions');
-    const keepAllLocal = bulkRow.createEl('button', { text: 'Keep All Local' });
+    const keepAllLocal = bulkRow.createEl('button', { text: t('conflict.keepAllLocal') });
     keepAllLocal.addEventListener('click', () => {
       for (const c of this.conflicts) {
         this.resolutions.set(c.bookstackId, 'local');
@@ -148,7 +149,7 @@ class BatchConflictModal extends Modal {
     });
 
     const keepAllRemote = bulkRow.createEl('button', {
-      text: 'Keep All Remote',
+      text: t('conflict.keepAllRemote'),
     });
     keepAllRemote.addEventListener('click', () => {
       for (const c of this.conflicts) {
@@ -166,9 +167,9 @@ class BatchConflictModal extends Modal {
       row.createEl('span', { text: conflict.pageName, cls: 'bookbridge-batch-name' });
 
       const select = row.createEl('select');
-      select.createEl('option', { text: 'Keep Local', value: 'local' });
-      select.createEl('option', { text: 'Keep Remote', value: 'remote' });
-      const optSkip = select.createEl('option', { text: 'Skip', value: 'skip' });
+      select.createEl('option', { text: t('conflict.keepLocal'), value: 'local' });
+      select.createEl('option', { text: t('conflict.keepRemote'), value: 'remote' });
+      const optSkip = select.createEl('option', { text: t('common.skip'), value: 'skip' });
       optSkip.selected = true;
 
       select.addEventListener('change', () => {
@@ -181,7 +182,7 @@ class BatchConflictModal extends Modal {
 
     new Setting(contentEl).addButton((btn) =>
       btn
-        .setButtonText('Apply')
+        .setButtonText(t('common.apply'))
         .setCta()
         .onClick(() => {
           this.resolved = true;
@@ -201,5 +202,5 @@ class BatchConflictModal extends Modal {
 function truncateForDisplay(content: string, maxLines = 30): string {
   const lines = content.split('\n');
   if (lines.length <= maxLines) return content;
-  return lines.slice(0, maxLines).join('\n') + `\n... (${lines.length - maxLines} more lines)`;
+  return lines.slice(0, maxLines).join('\n') + `\n${t('conflict.moreLines', { count: lines.length - maxLines })}`;
 }
