@@ -52,6 +52,84 @@ describe('markdownToHtml', () => {
     expect(result).toContain('Important warning');
   });
 
+  describe('callout content', () => {
+    it.each(['info', 'warning', 'danger', 'success'])(
+      'renders bold and inline code inside a [!%s] callout',
+      (type) => {
+        const md = `> [!${type}]\n> Use **bold** and \`code\` here`;
+        const result = markdownToHtml(md, defaultContext);
+        expect(result).toBe(
+          `<p class="callout ${type}">Use <strong>bold</strong> and <code>code</code> here</p>\n`,
+        );
+      },
+    );
+
+    it('renders italics and Markdown links inside a callout', () => {
+      const md = '> [!info]\n> See *the* [Guide](https://example.com)';
+      const result = markdownToHtml(md, defaultContext);
+      expect(result).toContain(
+        '<p class="callout info">See <em>the</em> <a href="https://example.com">Guide</a></p>',
+      );
+    });
+
+    it('resolves wikilinks inside a callout', () => {
+      const ctx: ReverseConversionContext = {
+        ...defaultContext,
+        titleToPath: new Map([['My Page', '/link/42']]),
+      };
+      const result = markdownToHtml('> [!success]\n> Read [[My Page]] first', ctx);
+      expect(result).toContain(
+        '<p class="callout success">Read <a href="http://bookstack.local:6875/link/42">My Page</a> first</p>',
+      );
+    });
+
+    it('does not leave raw Markdown or placeholders in the output', () => {
+      const md = '> [!warning]\n> **Exam tip:** `aws s3 ls` is read-only';
+      const result = markdownToHtml(md, defaultContext);
+      expect(result).not.toContain('**');
+      expect(result).not.toContain('`');
+      expect(result).not.toContain('BBCALLOUT');
+    });
+
+    it('joins the paragraphs of a multi-paragraph callout with <br><br>', () => {
+      const md = '> [!info]\n> First **one**\n>\n> Second one';
+      const result = markdownToHtml(md, defaultContext);
+      expect(result).toBe(
+        '<p class="callout info">First <strong>one</strong><br><br>Second one</p>\n',
+      );
+    });
+
+    it('keeps the content around callouts and handles several callouts', () => {
+      const md = [
+        'Intro **text**',
+        '> [!info]',
+        '> First',
+        '',
+        'Middle',
+        '',
+        '> [!danger]',
+        '> Second `x`',
+        '',
+        'Outro',
+      ].join('\n');
+      const result = markdownToHtml(md, defaultContext);
+      expect(result).toBe(
+        '<p>Intro <strong>text</strong></p>\n' +
+          '<p class="callout info">First</p>\n' +
+          '<p>Middle</p>\n' +
+          '<p class="callout danger">Second <code>x</code></p>\n' +
+          '<p>Outro</p>\n',
+      );
+    });
+
+    it('leaves other blockquotes untouched', () => {
+      const result = markdownToHtml('> just a **quote**', defaultContext);
+      expect(result).toContain('<blockquote>');
+      expect(result).toContain('<strong>quote</strong>');
+      expect(result).not.toContain('callout');
+    });
+  });
+
   it('converts wikilink to HTML anchor when in map', () => {
     const ctx: ReverseConversionContext = {
       baseUrl: 'http://bookstack.local:6875',

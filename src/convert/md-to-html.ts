@@ -97,13 +97,35 @@ export function markdownToHtml(
   // Convert markdown to HTML using basic rules
   html = convertBasicMarkdown(html);
 
+  // Post-process: callout markers → BookStack callout paragraphs
+  html = finalizeCallouts(html);
+
   // Security: strip dangerous tags for defense-in-depth
   html = stripDangerousTags(html);
 
   return html;
 }
 
-/** Obsidian Callouts → BookStack Callout paragraphs */
+/**
+ * Placeholder paragraphs that wrap the body of a callout while the Markdown is
+ * converted. Plain letters only, so marked emits them unchanged as `<p>…</p>`.
+ * Keep them in sync with the pattern in {@link finalizeCallouts}.
+ */
+const calloutStart = (type: string): string => `BBCALLOUTSTART${type}BB`;
+const CALLOUT_END = 'BBCALLOUTENDBB';
+
+/**
+ * Obsidian callouts, step 1 of 2: replace the `> [!type]` block with its body
+ * framed by placeholder paragraphs.
+ *
+ * The body is left as Markdown on purpose. It then goes through the same
+ * pipeline as the rest of the page (wikilinks, embeds, marked), so bold,
+ * italics, inline code and links inside a callout become HTML. Wrapping the
+ * raw body in `<p class="callout">` here would turn it into an HTML block,
+ * which marked does not parse: BookStack would store the literal `**` and
+ * backticks, and the next pull would escape them as `\*\*` and `` \` ``.
+ * {@link finalizeCallouts} turns the framed HTML into the callout paragraph.
+ */
 function convertCallouts(md: string): string {
   // Match > [!type]\n> content lines
   const calloutRegex = /^> \[!(info|warning|danger|success)\]\s*\n((?:^>.*\n?)*)/gm;
@@ -114,7 +136,26 @@ function convertCallouts(md: string): string {
       .map((line: string) => line.replace(/^>\s?/, ''))
       .join('\n')
       .trim();
-    return `<p class="callout ${type}">${content}</p>\n`;
+    return `\n${calloutStart(type)}\n\n${content}\n\n${CALLOUT_END}\n\n`;
+  });
+}
+
+/**
+ * Obsidian callouts, step 2 of 2: turn the HTML between the placeholder
+ * paragraphs into one BookStack callout `<p class="callout type">`.
+ * BookStack callouts are a single paragraph, so the paragraphs of a
+ * multi-paragraph callout are joined with a blank line (`<br><br>`).
+ */
+function finalizeCallouts(html: string): string {
+  const framed =
+    /<p>BBCALLOUTSTART(info|warning|danger|success)BB<\/p>\s*([\s\S]*?)\s*<p>BBCALLOUTENDBB<\/p>\n?/g;
+  return html.replace(framed, (_match, type: string, inner: string) => {
+    const body = inner
+      .trim()
+      .replace(/<\/p>\s*<p>/g, '<br><br>')
+      .replace(/^<p>/, '')
+      .replace(/<\/p>$/, '');
+    return `<p class="callout ${type}">${body}</p>\n`;
   });
 }
 

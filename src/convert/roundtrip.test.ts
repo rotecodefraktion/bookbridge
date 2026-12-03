@@ -148,6 +148,14 @@ describe('round trip Obsidian → BookStack → Obsidian', () => {
     const md = '- one\n    - nested\n- two\n\n1. first\n2. second';
     expect(roundTrip(md)).toBe('- one\n  - nested\n- two\n\n1. first\n2. second');
   });
+
+  it('keeps bold, inline code and links inside callouts without escaping them', () => {
+    const md = '> [!warning]\n> **Exam tip:** run `aws s3 ls` and see [[EC2]]';
+    const result = roundTrip(md);
+    expect(result).toBe(md);
+    // Before the fix the raw Markdown reached BookStack and came back escaped.
+    expect(result).not.toMatch(/\\[*`]/);
+  });
 });
 
 describe('frontmatter helpers', () => {
